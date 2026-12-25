@@ -2,11 +2,9 @@
 // Creation hierarchy (enforced below, on top of route-level RBAC):
 //   - ceo          -> may create team_manager, qa, employee
 //   - team_manager -> may create employee only (and only within their own team)
-const bcrypt = require('bcryptjs');
 const db = require('../config/db');
 const { createAccount } = require('../utils/createAccount');
-const { tableForRole } = require('../config/roles');
-const AuthIndex = require('../models/authIndex.model');
+const { changeActive } = require('../services/accounts');
 const { notifyEmployeeAdded } = require('../utils/notificationHelper');
 
 const CREATION_PERMISSIONS = {
@@ -18,6 +16,10 @@ const CREATION_PERMISSIONS = {
 // no passwords, no financial data) assembled by unioning the four tables.
 // Available to ceo/team_manager/qa for assigning tasks etc.
 exports.getUsers = (req, res) => {
+  if (req.user.role === 'team_manager') {
+    return db.query("SELECT id, name, email, 'employee' AS role FROM employees WHERE manager_id = ? ORDER BY name",
+      [req.user.id], (err, rows) => err ? res.status(500).json({ error: 'Database Error' }) : res.json({ success: true, data: rows }));
+  }
   const sql = `
     SELECT id, name, email, 'ceo' AS role FROM ceo
     UNION ALL
@@ -54,7 +56,7 @@ exports.createUser = async (req, res) => {
     fields.position = extra.position || null;
     fields.department = extra.department || null;
     fields.joined_date = extra.joined_date || null;
-    fields.internal_cost_rate = extra.internalCostRate || 0; // CEO sets this later via financial module
+    fields.internal_cost_rate = requester.role === 'ceo' ? (extra.internalCostRate ?? 0) : 0; // CEO sets this later via financial module
     fields.manager_id = requester.role === 'team_manager' ? requester.id : (extra.managerId || null);
   }
   if (role === 'team_manager') {
@@ -66,13 +68,13 @@ exports.createUser = async (req, res) => {
 
   createAccount(role, fields, (err, created) => {
     if (err) {
-      if (err.message === 'EMAIL_IN_USE') return res.status(409).json({ error: 'Email already in use' });
+      if (err.expose) return res.status(err.status).json({ error: err.message });
       console.error('createAccount error:', err);
       return res.status(500).json({ error: 'Error creating account' });
     }
 
     if (role === 'employee') {
-      notifyEmployeeAdded(name, requester.id).catch(() => {});
+      notifyEmployeeAdded(name, created.id, requester.role === 'team_manager' ? requester.id : null).catch(() => {});
     }
 
     res.status(201).json({
@@ -84,30 +86,12 @@ exports.createUser = async (req, res) => {
 
 // DELETE /api/user/delete/:id — requires ?role= query param since ids are
 // no longer unique across a single table.
-exports.deleteUser = (req, res) => {
-  const targetId = req.params.id;
-  const targetRole = req.query.role;
-  const requester = req.user;
+exports.deleteUser = async (req, res) => {
+  await changeActive(req.user, req.query.role, req.params.id, false);
+  res.json({ message: 'Account deactivated' });
+};
 
-  if (!targetRole) return res.status(400).json({ error: 'role query parameter is required' });
-
-  const allowedTargets = CREATION_PERMISSIONS[requester.role] || [];
-  if (!allowedTargets.includes(targetRole)) {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
-
-  let table;
-  try {
-    table = tableForRole(targetRole);
-  } catch (e) {
-    return res.status(400).json({ error: 'Invalid role' });
-  }
-
-  db.query(`DELETE FROM \`${table}\` WHERE id = ?`, [targetId], (err, result) => {
-    if (err) return res.status(500).json({ error: 'Error deleting account' });
-    if (result.affectedRows === 0) return res.status(404).json({ error: 'Account not found' });
-
-    AuthIndex.deleteByRoleRow(table, targetId, () => {});
-    res.status(200).json({ message: 'Account deleted successfully' });
-  });
+exports.setActive = async (req, res) => {
+  await changeActive(req.user, req.query.role, req.params.id, req.body?.active);
+  res.json({ success: true });
 };

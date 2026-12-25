@@ -1,0 +1,11 @@
+const router = require('express').Router();
+const auth = require('../middlewares/auth');
+const { requireRole } = require('../middlewares/rbac');
+const controller = require('../controllers/warning.controller');
+router.use(auth);
+router.get('/', requireRole('employee', 'team_manager', 'ceo'), controller.list);
+router.get('/policy', requireRole('ceo'), controller.getPolicy);
+router.put('/policy/:level', requireRole('ceo'), controller.policy);
+router.put('/:id/decision', requireRole('team_manager', 'ceo'), controller.decide);
+router.post('/:id/responses', requireRole('employee'), controller.respond);
+module.exports = router;

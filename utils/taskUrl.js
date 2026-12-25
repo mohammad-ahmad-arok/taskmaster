@@ -14,7 +14,7 @@ const ROLE_TABLE_TO_PREFIX = {
 function taskUrlForRoleTable(roleTable, taskId) {
   if (!taskId) return '/';
   const prefix = ROLE_TABLE_TO_PREFIX[roleTable] || 'employee';
-  return `/${prefix}/tasks/${taskId}`;
+  return `/${prefix}/tasks/${encodeURIComponent(taskId)}`;
 }
 
 module.exports = { taskUrlForRoleTable };

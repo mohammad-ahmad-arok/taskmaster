@@ -1,20 +1,20 @@
 const PushSubscription = require('../models/pushSubscription.model');
-require('dotenv').config();
+const { allowedEndpoint, validKeys } = require('../services/pushEndpoints');
 
 exports.subscribe = (req, res) => {
     const { id, roleTable } = req.user;
     const subscription = req.body;
 
-    if (!subscription || !subscription.endpoint) {
-        return res.status(400).json({ error: 'Invalid subscription object' });
+    if (!allowedEndpoint(subscription?.endpoint) || !validKeys(subscription?.keys)) {
+        return res.status(400).json({ error: 'بيانات الاشتراك في الإشعارات غير صالحة' });
     }
 
     PushSubscription.upsert(roleTable, id, subscription, (err) => {
         if (err) {
             console.error('Subscribe error:', err);
-            return res.status(500).json({ error: 'Failed to save subscription' });
+            return res.status(500).json({ error: 'تعذّر حفظ الاشتراك في الإشعارات' });
         }
-        res.status(201).json({ success: true, message: 'Subscribed successfully' });
+        res.status(201).json({ success: true, message: 'تم الاشتراك في الإشعارات' });
     });
 };
 
@@ -22,7 +22,7 @@ exports.unsubscribe = (req, res) => {
     const { id, roleTable } = req.user;
 
     PushSubscription.deleteByRecipient(roleTable, id, (err) => {
-        if (err) return res.status(500).json({ error: 'Failed to remove subscription' });
+        if (err) return res.status(500).json({ error: 'تعذّر إلغاء الاشتراك في الإشعارات' });
         res.json({ success: true });
     });
 };

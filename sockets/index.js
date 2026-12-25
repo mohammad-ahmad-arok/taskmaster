@@ -1,65 +1,82 @@
 const { Server } = require('socket.io');
-const jwt = require('jsonwebtoken');
+const { allowsOrigin, corsOptions } = require('../config/http');
+const { authenticate } = require('../services/session');
+const chat = require('../services/chat');
 const presence = require('./presenceStore');
 const { logActivity } = require('../utils/activityLogger');
 
 function initSockets(httpServer) {
   const io = new Server(httpServer, {
-    cors: { origin: '*', credentials: true },
+    cors: corsOptions,
+    allowRequest: (req, callback) => callback(null, allowsOrigin(req.headers.origin)),
   });
-
   presence.attachIO(io);
+  chat.attachBroadcast(async message => {
+    const sockets = await io.in('chat:' + message.channel).fetchSockets();
+    await Promise.all(sockets.map(async socket => {
+      try {
+        const actor = await authenticate(socket.handshake.auth?.token);
+        await chat.membership(actor, message.channel);
+        socket.emit('chat:message', message);
+      } catch {
+        socket.leave('chat:' + message.channel);
+      }
+    }));
+  });
 
-  // Auth handshake: client connects with { auth: { token } }
-  io.use((socket, next) => {
-    const token = socket.handshake.auth?.token;
-    if (!token) return next(new Error('Authentication required'));
-
+  io.use(async (socket, next) => {
     try {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      socket.user = decoded; // { id, email, role, roleTable }
+      socket.user = await authenticate(socket.handshake.auth?.token);
       next();
-    } catch (err) {
-      next(new Error('Invalid or expired token'));
+    } catch {
+      next(new Error('Authentication required'));
     }
   });
 
-  io.on('connection', (socket) => {
-    const { roleTable, id: roleId, role, email } = socket.user;
+  io.on('connection', socket => {
+    const { roleTable, id: roleId, email } = socket.user;
+    socket.join('user:' + roleTable + ':' + roleId);
+    const audit = actionType => logActivity({ roleTable, roleId, actorName: email, actionType });
+    if (presence.markOnline(roleTable, roleId)) audit('online');
 
-    presence.markOnline(roleTable, roleId);
-    logActivity({ roleTable, roleId, actorName: email, actionType: 'online' });
+    const expire = setTimeout(() => socket.disconnect(true), Math.max(0, socket.user.exp * 1000 - Date.now()));
+    socket.use(async (packet, next) => {
+      try {
+        socket.user = await authenticate(socket.handshake.auth?.token);
+        next();
+      } catch {
+        socket.disconnect(true);
+      }
+    });
 
-    // Everyone joins a broadcast room so presence changes reach all clients,
-    // plus a personal room for targeted notifications.
-    socket.join('presence-room');
-    socket.join(`user:${roleTable}:${roleId}`);
-    if (role === 'ceo' || role === 'team_manager' || role === 'qa') {
-      socket.join('reviewers-room');
-    }
-
-    // Client can request the full current presence snapshot on load.
     socket.on('presence:request-snapshot', () => {
       presence.getAll((err, rows) => {
         if (!err) socket.emit('presence:snapshot', rows);
       });
     });
-
-    // Lightweight "I'm still active" ping from the frontend (e.g. every 60s
-    // or on task interaction) feeds the Activity Log without a full reload.
-    socket.on('activity:ping', (payload = {}) => {
-      logActivity({
-        roleTable,
-        roleId,
-        actorName: email,
-        actionType: 'task_view',
-        metadata: payload,
+    function chatEvent(event, action) {
+      socket.on(event, async (payload, ack) => {
+        if (typeof ack !== 'function') return;
+        try {
+          const data = await action(payload || {});
+          ack({ data: data ?? null });
+        } catch (error) {
+          ack({ error: error.expose ? error.message : 'Unexpected server error', status: error.expose ? error.status : 500 });
+        }
       });
-    });
+    }
 
+    chatEvent('chat:subscribe', async ({ channel }) => {
+      await chat.membership(socket.user, channel);
+      await socket.join('chat:' + channel);
+      return { channel };
+    });
+    chatEvent('chat:send', ({ channel, body }) => chat.send(socket.user, channel, body));
+    chatEvent('chat:read', ({ channel, messageId }) => chat.read(socket.user, channel, messageId));
+    socket.on('activity:ping', () => audit('task_view'));
     socket.on('disconnect', () => {
-      presence.markOffline(roleTable, roleId);
-      logActivity({ roleTable, roleId, actorName: email, actionType: 'offline' });
+      clearTimeout(expire);
+      if (presence.markOffline(roleTable, roleId)) audit('offline');
     });
   });
 
