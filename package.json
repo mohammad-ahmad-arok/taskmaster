@@ -38,7 +38,7 @@
     "node": ">=22"
   },
   "overrides": {
-    "glob@>=9 <14.0.9": "14.0.9",
+    "glob": "14.0.9",
     "test-exclude": {
       "minimatch": "11.0.26"
     }
