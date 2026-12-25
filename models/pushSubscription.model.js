@@ -6,23 +6,12 @@ const PushSubscription = {
         const p256dh = subscription.keys?.p256dh || '';
         const auth = subscription.keys?.auth || '';
 
-        db.query('SELECT id FROM push_subscriptions WHERE endpoint = ?', [endpoint], (err, results) => {
-            if (err) return callback(err);
-
-            if (results.length > 0) {
-                db.query(
-                    'UPDATE push_subscriptions SET role_table = ?, role_id = ?, p256dh = ?, auth = ?, updated_at = NOW() WHERE endpoint = ?',
-                    [roleTable, roleId, p256dh, auth, endpoint],
-                    callback
-                );
-            } else {
-                db.query(
-                    'INSERT INTO push_subscriptions (role_table, role_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?, ?)',
-                    [roleTable, roleId, endpoint, p256dh, auth],
-                    callback
-                );
-            }
-        });
+        db.query(
+            'INSERT INTO push_subscriptions (role_table, role_id, endpoint, p256dh, auth) VALUES (?, ?, ?, ?, ?) ' +
+            'ON DUPLICATE KEY UPDATE role_table = VALUES(role_table), role_id = VALUES(role_id), ' +
+            'p256dh = VALUES(p256dh), auth = VALUES(auth), updated_at = UTC_TIMESTAMP()',
+            [roleTable, roleId, endpoint, p256dh, auth], callback
+        );
     },
 
     getByRecipient: (roleTable, roleId, callback) => {

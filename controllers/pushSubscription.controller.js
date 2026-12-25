@@ -1,11 +1,11 @@
 const PushSubscription = require('../models/pushSubscription.model');
-require('dotenv').config();
+const { allowedEndpoint, validKeys } = require('../services/pushEndpoints');
 
 exports.subscribe = (req, res) => {
     const { id, roleTable } = req.user;
     const subscription = req.body;
 
-    if (!subscription || !subscription.endpoint) {
+    if (!allowedEndpoint(subscription?.endpoint) || !validKeys(subscription?.keys)) {
         return res.status(400).json({ error: 'Invalid subscription object' });
     }
 
