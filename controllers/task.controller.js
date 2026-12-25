@@ -1,4 +1,8 @@
 const db = require('../config/db');
+const access = require('../services/access');
+const { db: sql, id, fail, transaction } = require('../services/database');
+const tasks = require('../services/tasks');
+const { deadline: parseDeadline } = require('../services/businessTime');
 const Task = require('../models/task.model');
 const TaskNote = require('../models/taskNotes.model');
 const { logActivity } = require('../utils/activityLogger');
@@ -10,22 +14,15 @@ const {
     notifyExtensionDecision
 } = require('../utils/notificationHelper');
 
-const ALL_STATUSES = [
-    'pending', 'in-progress', 'pending-internal-review',
-    'pending-client-approval', 'completed', 'blocked', 'rejected'
-];
-
-// get all tasks
-exports.getTasks = (req, res) => {
-    Task.getAll((err, results) => {
-        if (err) return res.status(500).json({ error: 'Database Error' });
-        res.json({ success: true, data: results });
-    });
+exports.getTasks = async (req, res) => {
+    const scope = access.taskScope(req.user);
+    const [rows] = await sql.execute('SELECT t.* FROM task t WHERE ' + scope.sql + ' ORDER BY t.id', scope.values);
+    res.json({ success: true, data: rows });
 };
 
 // get one task with notes and extension requests
-exports.getOneTask = (req, res) => {
-    const taskId = req.params.id;
+exports.getOneTask = async (req, res) => {
+    const taskId = (await access.task(req.user, req.params.id)).id;
     const taskQuery = 'SELECT * FROM task WHERE id = ?';
     const notesQuery = 'SELECT * FROM task_notes WHERE task_id = ?';
     const extensionsQuery = 'SELECT * FROM extension_requests WHERE task_id = ?';
@@ -46,7 +43,9 @@ exports.getOneTask = (req, res) => {
                 if (err) return res.status(500).json({ error: 'Database Error (extensions)' });
 
                 task.notes = notesResults || [];
-                task.extensionRequests = extensionResults || [];
+                task.extensionRequests = req.user.role === 'employee'
+                    ? extensionResults.filter(row => row.user_id === req.user.id && row.user_role === 'employee')
+                    : extensionResults;
 
                 res.json({ data: [task] });
             });
@@ -58,6 +57,8 @@ exports.updateExtensionRequestStatus = async (req, res) => {
     const { status } = req.body;
     const { taskId, requestId } = req.params;
 
+    await access.task(req.user, taskId);
+    id(requestId);
     const allowedStatuses = ['pending', 'approved', 'rejected'];
 
     if (!taskId || !requestId) {
@@ -110,75 +111,44 @@ exports.getMyTasks = (req, res) => {
 
 // create a new task (Dependency Engine aware: dependsOnTaskId -> isLocked)
 exports.createTack = async (req, res) => {
-    const { title, description, projectId, assignedTo, deadline, dependsOnTaskId } = req.body;
-    const { id: creatorId, roleTable, role } = req.user;
-
-    if (!title || !description || !projectId || !assignedTo || !deadline)
-        return res.status(400).json({ error: "All fields are required" });
-
-    try {
-        const getUserNameQuery = 'SELECT name FROM employees WHERE id = ?';
-        db.query(getUserNameQuery, [assignedTo], (userErr, userResults) => {
-            if (userErr || userResults.length === 0) {
-                return res.status(404).json({ error: "Assigned employee not found" });
-            }
-
-            const assignedToName = userResults[0].name;
-
-            const getProjectNameQuery = 'SELECT name FROM project WHERE id = ?';
-            db.query(getProjectNameQuery, [projectId], (projErr, projResults) => {
-                if (projErr || projResults.length === 0) {
-                    return res.status(404).json({ error: "Project not found" });
-                }
-
-                const projectName = projResults[0].name;
-
-                const finishCreate = (isLocked) => {
-                    const newTask = {
-                        title, description, projectId, projectName, assignedTo, assignedToName, deadline,
-                        dependsOnTaskId: dependsOnTaskId || null,
-                        isLocked: isLocked ? 1 : 0,
-                    };
-                    Task.create(newTask, async (err, result) => {
-                        if (err) return res.status(500).json({ error: 'Error creating new Task' });
-
-                        const createdTask = { id: result.insertId, ...newTask };
-
-                        notifyTaskCreated(createdTask, creatorId).catch(err =>
-                            console.error('Notification error (task created):', err)
-                        );
-                        logActivity({ roleTable, roleId: creatorId, actionType: 'task_status_change', metadata: { taskId: createdTask.id, event: 'created' } });
-
-                        res.status(201).json({ data: { message: "Task created successfully", task: createdTask } });
-                    });
-                };
-
-                // If a prerequisite is specified, the new task starts locked
-                // unless that prerequisite is already completed.
-                if (dependsOnTaskId) {
-                    Task.getDependency(dependsOnTaskId, (depErr, depRows) => {
-                        if (depErr || depRows.length === 0) {
-                            return res.status(400).json({ error: 'dependsOnTaskId does not reference a valid task' });
-                        }
-                        finishCreate(depRows[0].status !== 'completed');
-                    });
-                } else {
-                    finishCreate(false);
-                }
-            });
-        });
-    } catch (error) {
-        res.status(500).json({ error: 'Server error during create a new task' });
-    }
+    const { title, description, projectId, assignedTo, deadline, dependsOnTaskId } = req.body || {};
+    const actor = req.user;
+    if (typeof title !== 'string' || !title.trim() || title.length > 200 ||
+        typeof description !== 'string' || !description.trim() || description.length > 16000) fail(400, 'Invalid title or description');
+    const project = id(projectId);
+    const assignee = id(assignedTo);
+    const due = parseDeadline(deadline);
+    const prerequisite = dependsOnTaskId == null ? null : id(dependsOnTaskId);
+    const created = await transaction(async connection => {
+        const employee = await access.employee(actor, assignee, connection, true);
+        if (!employee.is_active) fail(409, 'Employee is inactive');
+        const [[parent]] = await connection.execute('SELECT id, name, owner_manager_id FROM project WHERE id = ?', [project]);
+        if (!parent) fail(404, 'Project not found');
+        if (actor.role === 'team_manager' && parent.owner_manager_id !== actor.id) {
+            const scope = access.taskScope(actor);
+            const [[existing]] = await connection.execute('SELECT t.id FROM task t WHERE t.projectId = ? AND ' + scope.sql + ' LIMIT 1',
+                [project, ...scope.values]);
+            if (!existing) fail(404, 'Project not found');
+        }
+        const dependency = prerequisite ? await access.task(actor, prerequisite, connection, true) : null;
+        if (dependency && dependency.projectId !== project) fail(400, 'Dependency must be in the same project');
+        const row = { title: title.trim(), description, projectId: project, projectName: parent.name,
+            assignedTo: assignee, assignedToName: employee.name, deadline: due,
+            dependsOnTaskId: prerequisite, isLocked: dependency && dependency.status !== 'completed' ? 1 : 0 };
+        const [result] = await connection.query('INSERT INTO task SET ?', row);
+        return { id: result.insertId, ...row };
+    });
+    notifyTaskCreated(created, actor.role === 'team_manager' ? actor.id : null).catch(() => {});
+    res.status(201).json({ data: { message: 'Task created successfully', task: created } });
 };
 
 // add extension request
 exports.addExtensionRequest = async (req, res) => {
-    const task_id = parseInt(req.params.id, 10);
+    const task_id = (await access.task(req.user, req.params.id)).id;
     const { id: user_id, role } = req.user;
     const { reason, requested_days } = req.body;
 
-    if (!reason || !requested_days)
+    if (typeof reason !== 'string' || !reason.trim() || reason.length > 5000 || !Number.isInteger(requested_days) || requested_days < 1 || requested_days > 365)
         return res.status(400).json({ error: "All fields are required" });
 
     try {
@@ -216,218 +186,63 @@ exports.addExtensionRequest = async (req, res) => {
     }
 };
 
-// update task status — enforces dependency lock + routes through approval gates
 exports.updateTaskStatus = async (req, res) => {
-    const { status } = req.body;
-    const taskId = req.params.id;
-    const { id: userId, role, roleTable } = req.user;
-
-    if (!status || !ALL_STATUSES.includes(status)) {
-        return res.status(400).json({ error: "Valid status required" });
-    }
-
-    Task.getOne(taskId, (err, rows) => {
-        if (err) return res.status(500).json({ error: 'Database Error' });
-        if (rows.length === 0) return res.status(404).json({ error: 'Task not found' });
-
-        const task = rows[0];
-
-        // Ownership check: only the assignee may move their own task
-        // between working states; reviewers use the dedicated review
-        // endpoint for approve/reject.
-        const isOwner = role === 'employee' && task.assignedTo === userId;
-        const isPrivileged = ['ceo', 'team_manager', 'qa'].includes(role);
-        if (!isOwner && !isPrivileged) {
-            return res.status(403).json({ error: 'Forbidden: you are not assigned to this task' });
-        }
-        if (['completed', 'pending-internal-review', 'pending-client-approval', 'rejected'].includes(status) &&
-            !isPrivileged && role !== 'employee') {
-            return res.status(403).json({ error: 'Forbidden' });
-        }
-
-        // --- STRICT DEPENDENCY ENFORCEMENT ---
-        // Backend is the source of truth: even if the frontend UI were
-        // bypassed, a locked task can never change state except to stay
-        // 'pending' or 'blocked'.
-        if (task.isLocked && !['pending', 'blocked'].includes(status)) {
-            return res.status(423).json({
-                error: 'Task is locked: its prerequisite task has not been completed yet.',
-                dependsOnTaskId: task.dependsOnTaskId,
-            });
-        }
-
-        Task.editTaskStatus(taskId, status, async (err2) => {
-            if (err2) return res.status(500).json({ error: 'Error updating task status' });
-
-            logActivity({ roleTable, roleId: userId, actionType: 'task_status_change', metadata: { taskId, from: task.status, to: status } });
-
-            // On completion, unlock any tasks that depended on this one.
-            if (status === 'completed') {
-                Task.getDependents(taskId, (depErr, dependents) => {
-                    if (!depErr && dependents && dependents.length) {
-                        dependents.forEach(dep => {
-                            if (dep.isLocked) Task.setLocked(dep.id, false, () => {});
-                        });
-                    }
-                });
-            }
-
-            notifyStatusChanged(taskId, status, userId).catch(err =>
-                console.error('Notification error (status changed):', err)
-            );
-
-            res.status(200).json({ message: "Status updated successfully" });
-        });
-    });
+    const task = await tasks.changeStatus(req.user, req.params.id, req.body || {});
+    logActivity({ roleTable: req.user.roleTable, roleId: req.user.id, actionType: 'task_status_change',
+        metadata: { taskId: task.id, from: task.status, to: req.body.status } });
+    notifyStatusChanged(task.id, req.body.status, req.user.id, req.user.roleTable).catch(() => {});
+    res.json({ message: 'Status updated successfully' });
 };
 
-// ---- Approval Gates: QA / Team Manager review a submitted task ---------
-exports.reviewTask = (req, res) => {
-    const taskId = req.params.id;
-    const { decision, revisionNotes } = req.body; // decision: 'approve' | 'reject'
-    const { id: reviewerId, role, roleTable } = req.user;
-
-    if (!['qa', 'team_manager', 'ceo'].includes(role)) {
-        return res.status(403).json({ error: 'Forbidden: only QA, Team Managers, or the CEO may review tasks' });
-    }
-    if (!['approve', 'reject'].includes(decision)) {
-        return res.status(400).json({ error: "decision must be 'approve' or 'reject'" });
-    }
-
-    Task.getOne(taskId, (err, rows) => {
-        if (err) return res.status(500).json({ error: 'Database Error' });
-        if (rows.length === 0) return res.status(404).json({ error: 'Task not found' });
-        const task = rows[0];
-
-        if (!['pending-internal-review', 'pending-client-approval'].includes(task.status)) {
-            return res.status(409).json({ error: 'Task is not currently awaiting review' });
-        }
-
-        let nextStatus;
-        if (decision === 'reject') {
-            nextStatus = 'rejected';
-            if (!revisionNotes) {
-                return res.status(400).json({ error: 'revisionNotes are required when rejecting a task' });
-            }
-        } else {
-            // internal review approved -> move to client approval; client
-            // approval approved -> fully completed.
-            nextStatus = task.status === 'pending-internal-review' ? 'pending-client-approval' : 'completed';
-        }
-
-        Task.setReviewState(taskId, {
-            status: nextStatus,
-            reviewerRole: role,
-            reviewerId,
-            revisionNotes: decision === 'reject' ? revisionNotes : null,
-        }, (err2) => {
-            if (err2) return res.status(500).json({ error: 'Error updating review state' });
-
-            logActivity({
-                roleTable, roleId: reviewerId,
-                actionType: decision === 'approve' ? 'task_approve' : 'task_reject',
-                metadata: { taskId, resultingStatus: nextStatus },
-            });
-
-            if (nextStatus === 'completed') {
-                Task.getDependents(taskId, (depErr, dependents) => {
-                    if (!depErr && dependents) {
-                        dependents.forEach(dep => { if (dep.isLocked) Task.setLocked(dep.id, false, () => {}); });
-                    }
-                });
-            }
-
-            notifyStatusChanged(taskId, nextStatus, reviewerId).catch(() => {});
-            res.json({ success: true, data: { taskId, status: nextStatus } });
-        });
-    });
+exports.reviewTask = async (req, res) => {
+    const data = await tasks.review(req.user, req.params.id, req.body || {});
+    logActivity({ roleTable: req.user.roleTable, roleId: req.user.id,
+        actionType: req.body.decision === 'approve' ? 'task_approve' : 'task_reject', metadata: data });
+    notifyStatusChanged(data.taskId, data.status, req.user.id, req.user.roleTable).catch(() => {});
+    res.json({ success: true, data });
 };
 
-// ---- Timer: Start / Pause / Stop (Financial Module input) --------------
-exports.startTimer = (req, res) => {
-    const taskId = req.params.id;
-    const { id: userId, role, roleTable } = req.user;
-
-    Task.getOne(taskId, (err, rows) => {
-        if (err) return res.status(500).json({ error: 'Database Error' });
-        if (rows.length === 0) return res.status(404).json({ error: 'Task not found' });
-        const task = rows[0];
-
-        if (role === 'employee' && task.assignedTo !== userId) {
-            return res.status(403).json({ error: 'Forbidden: you are not assigned to this task' });
-        }
-        if (task.isLocked) {
-            return res.status(423).json({ error: 'Task is locked: cannot start timer until the prerequisite task is complete.' });
-        }
-
-        Task.startTimer(taskId, (e, result) => {
-            if (e) return res.status(500).json({ error: 'Error starting timer' });
-            if (result.affectedRows === 0) return res.status(409).json({ error: 'Timer already running' });
-            logActivity({ roleTable, roleId: userId, actionType: 'task_timer_start', metadata: { taskId } });
-            res.json({ success: true, message: 'Timer started' });
-        });
-    });
-};
-
-function stopOrPause(nextState) {
-    return (req, res) => {
-        const taskId = req.params.id;
-        const { id: userId, role, roleTable } = req.user;
-
-        Task.getOne(taskId, (err, rows) => {
-            if (err) return res.status(500).json({ error: 'Database Error' });
-            if (rows.length === 0) return res.status(404).json({ error: 'Task not found' });
-            const task = rows[0];
-
-            if (role === 'employee' && task.assignedTo !== userId) {
-                return res.status(403).json({ error: 'Forbidden: you are not assigned to this task' });
-            }
-
-            Task.stopOrPauseTimer(taskId, nextState, (e, result) => {
-                if (e) return res.status(500).json({ error: 'Error updating timer' });
-                if (result.affectedRows === 0) return res.status(409).json({ error: 'Timer is not currently running' });
-                logActivity({
-                    roleTable, roleId: userId,
-                    actionType: nextState === 'paused' ? 'task_timer_pause' : 'task_timer_stop',
-                    metadata: { taskId },
-                });
-                Task.getTimerState(taskId, (e2, r2) => {
-                    res.json({ success: true, data: r2 && r2[0] });
-                });
-            });
-        });
+function timer(action, event) {
+    return async (req, res) => {
+        const data = await tasks.timer(req.user, req.params.id, action);
+        logActivity({ roleTable: req.user.roleTable, roleId: req.user.id, actionType: event,
+            metadata: { taskId: Number(req.params.id) } });
+        res.json({ success: true, data });
     };
 }
-exports.pauseTimer = stopOrPause('paused');
-exports.stopTimer = stopOrPause('stopped');
+
+exports.startTimer = timer('start', 'task_timer_start');
+exports.pauseTimer = timer('paused', 'task_timer_pause');
+exports.stopTimer = timer('stopped', 'task_timer_stop');
+
+exports.settings = async (req, res) => {
+    await tasks.settings(req.user, req.params.id, req.body || {});
+    res.json({ success: true });
+};
+exports.submitEstimate = async (req, res) => {
+    await tasks.estimate(req.user, req.params.id, { minutes: req.body?.minutes, approve: false });
+    res.json({ success: true });
+};
+exports.approveEstimate = async (req, res) => {
+    await tasks.estimate(req.user, req.params.id, { minutes: req.body?.minutes, approve: true });
+    res.json({ success: true });
+};
+exports.metrics = async (req, res) => {
+    res.json({ success: true, data: await tasks.metrics(req.user, req.params.id) });
+};
 
 // delete task
-exports.deleteTask = (req, res) => {
-    const taskId = req.params.id;
-
-    if (!taskId) {
-        return res.status(400).json({ error: 'task ID is required' });
-    }
-
-    db.query('SELECT * FROM task WHERE id = ?', [taskId], (fetchErr, fetchResults) => {
-        if (fetchErr || fetchResults.length === 0) {
-            return Task.delete(taskId, (err, result) => {
-                if (err) return res.status(500).json({ error: 'Error deleting task' });
-                if (result.affectedRows === 0) return res.status(404).json({ error: 'task not found' });
-                res.status(200).json({ message: 'task deleted successfully' });
-            });
-        }
-
-        const task = fetchResults[0];
-
-        Task.delete(taskId, (err, result) => {
-            if (err) return res.status(500).json({ error: 'Error deleting task' });
-            if (result.affectedRows === 0) return res.status(404).json({ error: 'task not found' });
-
-            notifyTaskDeleted(taskId, task.title, task.assignedTo, task.assignedToName)
-                .catch(e => console.error('Notification error (task deleted):', e));
-
-            res.status(200).json({ message: 'task deleted successfully' });
-        });
+exports.deleteTask = async (req, res) => {
+    const task = await transaction(async connection => {
+        const initial = await access.task(req.user, req.params.id, connection);
+        if (initial.assignedTo) await connection.execute('SELECT id FROM employees WHERE id = ? FOR UPDATE', [initial.assignedTo]);
+        const row = await access.task(req.user, req.params.id, connection, true);
+        await tasks.stopTimer(connection, row, 'stopped', 'task-deleted');
+        await connection.execute('UPDATE task SET isLocked = 0 WHERE dependsOnTaskId = ?', [row.id]);
+        await connection.execute('UPDATE task_block_intervals SET ended_at = UTC_TIMESTAMP(3) WHERE task_id = ? AND ended_at IS NULL', [row.id]);
+        await connection.execute('DELETE FROM task WHERE id = ?', [row.id]);
+        return row;
     });
+    notifyTaskDeleted(task.id, task.title, task.assignedTo, task.assignedToName).catch(() => {});
+    res.json({ message: 'task deleted successfully' });
 };

@@ -1,10 +1,11 @@
-const db = require('../config/db');
+const { fail, id } = require('../services/database');
+const { date } = require('../services/businessTime');
 const Project = require('../models/project.model');
 
 
 // get all projects
 exports.getProjects = (req, res) => {
-    Project.getAll((err, rows) => {
+    Project.getAll(req.user, (err, rows) => {
         if (err) return res.status(500).json({ error: 'Database Error' });
 
         const projectsMap = {};
@@ -43,9 +44,9 @@ exports.getProjects = (req, res) => {
 
 // get project by id
 exports.getOneProject = (req, res) => {
-    const projectId = req.params.id;
+    const projectId = id(req.params.id);
 
-    Project.getOne(projectId, (err, rows) => {
+    Project.getOne(projectId, req.user, (err, rows) => {
         if (err) return res.status(500).json({ error: 'Database Error' });
 
         if (!rows.length) return res.status(404).json({ error: 'Project not found' });
@@ -113,14 +114,19 @@ exports.getOneProject = (req, res) => {
 // create a new project (manual, no template). contractValue is accepted
 // here but only ever surfaced back out through the CEO financial endpoints.
 exports.createProjects = async (req, res) => {
-    const { name, description, startDate, endDate, contractValue } = req.body;
-    if (!name || !description || !startDate || !endDate)
-        return res.status(400).json({ error: "All fields are required" });
+    const { name, description, startDate, endDate, contractValue } = req.body || {};
+    if (typeof name !== 'string' || !name.trim() || name.length > 150 ||
+        typeof description !== 'string' || !description.trim() || description.length > 16000 ||
+        date(startDate) > date(endDate)) fail(400, 'Invalid project fields');
+    if (contractValue != null && (!Number.isFinite(contractValue) || contractValue < 0 || contractValue > 9999999999.99)) {
+        fail(400, 'Invalid contract value');
+    }
 
     try {
         const newProject = {
             name, description, start_date: startDate, end_date: endDate,
-            contract_value: contractValue || 0,
+            contract_value: req.user.role === 'ceo' ? (contractValue ?? 0) : 0,
+            owner_manager_id: req.user.role === 'team_manager' ? req.user.id : null,
         };
         Project.create(newProject, (err, result) => {
             if (err) return res.status(500).json({ error: 'Error creating new Project' });

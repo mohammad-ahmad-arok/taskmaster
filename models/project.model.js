@@ -1,10 +1,20 @@
 const db = require('../config/db');
+const { taskScope } = require('../services/access');
+
+function visibility(actor) {
+  const scope = taskScope(actor, 'task');
+  const scoped = ['employee', 'team_manager'].includes(actor.role);
+  const ownProject = actor.role === 'team_manager' ? ' OR project.owner_manager_id = ?' : '';
+  return { ...scope, where: scoped ? '(task.id IS NOT NULL' + ownProject + ')' : '1 = 1',
+    owner: ownProject ? [actor.id] : [] };
+}
 
 // NOTE: contract_value is CEO-only financial data. getAll/getOne below
 // deliberately never select it — only the financial controller
 // (gated by requireRole('ceo')) reads it, via getFinancials().
 const Project = {
-  getAll: callback => {
+  getAll: (actor, callback) => {
+    const scope = visibility(actor);
     db.query(
       `SELECT project.id AS id, project.name AS name, project.description AS description,
               project.start_date AS startDate, project.end_date AS endDate, project.status AS status,
@@ -12,13 +22,15 @@ const Project = {
               task.status AS task_status, task.deadline AS task_deadline,
               task.isLocked AS task_isLocked, task.dependsOnTaskId AS task_dependsOnTaskId
        FROM project
-       LEFT JOIN task ON task.projectId = project.id
+       LEFT JOIN task ON task.projectId = project.id AND ${scope.sql}
+       WHERE ${scope.where}
        ORDER BY project.id, task.id;`,
-      callback
+      [...scope.values, ...scope.owner], callback
     );
   },
 
-  getOne: (projectId, callback) => {
+  getOne: (projectId, actor, callback) => {
+    const scope = visibility(actor);
     const sql = `
     SELECT project.id AS id, project.name AS name, project.description AS description,
            project.start_date AS startDate, project.end_date AS endDate, project.status AS status,
@@ -34,13 +46,14 @@ const Project = {
            task_notes.attachment_url AS note_attachment_url, task_notes.attachment_name AS note_attachment_name,
            task_notes.attachment_type AS note_attachment_type, task_notes.created_at AS note_created_at
     FROM project
-    LEFT JOIN task ON task.projectId = project.id
+    LEFT JOIN task ON task.projectId = project.id AND ${scope.sql}
     LEFT JOIN extension_requests ON extension_requests.task_id = task.id
+      AND (${actor.role === 'employee' ? "extension_requests.user_role = 'employee' AND extension_requests.user_id = ?" : '1 = 1'})
     LEFT JOIN task_notes ON task_notes.task_id = task.id
-    WHERE project.id = ?
+    WHERE project.id = ? AND ${scope.where}
     ORDER BY project.id, task.id, extension_requests.id, task_notes.id;
   `;
-    db.query(sql, [projectId], callback);
+    db.query(sql, [...scope.values, ...(actor.role === 'employee' ? [actor.id] : []), projectId, ...scope.owner], callback);
   },
 
   create: (project, callback) => {
