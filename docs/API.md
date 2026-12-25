@@ -41,7 +41,7 @@ An employee can see projects with tasks assigned to them and only their own task
 | DELETE /api/task/delete/:id | CEO, manager | Deletes task and stops its timer. Timed intervals remain in attendance records. |
 | PUT /api/task/:id/status | Employee, manager, CEO | `status`; blocked additionally needs `reason, category`. Categories are `waiting-manager, client, material, technical`. |
 | PUT /api/task/:id/review | Manager, QA, CEO | `decision` is `approve` or `reject`; rejection requires `revisionNotes`. |
-| POST /api/task/:id/timer/start | Employee assignee | Empty body; requires unlocked, in-progress task. One running timer per employee. |
+| POST /api/task/:id/timer/start | Employee assignee | Empty body; requires an unlocked, in-progress task and an open shift before scheduled end with no active break. One running timer per employee. |
 | POST /api/task/:id/timer/pause | Employee assignee | Empty body; settles running interval and returns timer state. |
 | POST /api/task/:id/timer/stop | Employee assignee | Empty body; settles running interval and returns timer state. |
 | POST /api/task/:id/extension-request | Employee assignee | `reason, requested_days` (integer 1–365). |
@@ -63,7 +63,7 @@ Clock and break endpoints accept an empty body and use server time. Managers sco
 |---|---|---|
 | POST /api/attendance/clock-in | Employee | Opens today's attendance. A second clock-in returns 409. |
 | POST /api/attendance/clock-out | Employee | Ends today's attendance and stops running timers. End any active break first. |
-| POST /api/attendance/break-start | Employee | Starts a break on today's open attendance. |
+| POST /api/attendance/break-start | Employee | Starts a break on today's open attendance and settles the running timer. |
 | POST /api/attendance/break-end | Employee | Ends today's active break. |
 | GET /api/attendance/report | Employee, manager, CEO | Query `date?, period=daily\|weekly, employeeId?`. Weekly means seven calendar days starting at date. Returns each employee's days and totals. |
 | GET /api/attendance/audit | Employee, manager, CEO | Query `employeeId` (employee defaults to self, CEO can use 0 for holiday changes); last 100 changes. |
@@ -74,7 +74,9 @@ Clock and break endpoints accept an empty body and use server time. Managers sco
 | PUT /api/attendance/holidays/:date | CEO | `{ reason }`. |
 | PUT /api/attendance/leave/:employeeId/:date | Manager, CEO | `{ reason }`. Records approved leave for the date. |
 
-Days show schedule, arrival, departure, late minutes after grace, early leave minutes, captured break and task seconds, and unaccounted seconds. A missing clock-out is marked for review and incomplete durations are null. Reports exclude breaks from overlapping task intervals and do not invent pre-migration per-day time.
+Days include `attendanceStatus` (`present`, `absent`, `excused`, or `unrecorded`), schedule, arrival, departure, late minutes after grace, early leave minutes, captured break and task seconds, and unaccounted seconds. Totals include `absentDays` and `breakOverrunSeconds`. After scheduled end, an active employee without a punch is marked absent unless the date is a holiday, approved leave or a scheduled day off. The job skips shifts that ended before deployment. An absent day has no arrival or departure and zero recorded attendance seconds. A missing clock-out flags the day and stops the timer at scheduled end without writing a departure.
+
+Reports exclude breaks from overlapping task intervals. Total break time over the daily allowance is `breakOverrunSeconds` and remains in `unaccountedSeconds`. An incomplete present day returns null for unfinished durations.
 
 ## Chat, standups and warnings
 
@@ -89,8 +91,8 @@ All authenticated accounts belong to `general`. Project channels use `project-<i
 | GET /api/chat/:channel/unread | Channel member | Returns `{ data: { count } }`, excluding own messages. |
 | GET /api/standup | Employee, manager, CEO | `date?, employeeId?`. Scoped self/team/all. |
 | POST /api/standup | Employee | `doneYesterday, planToday, blockers`. Empty blockers allowed. One per employee per Damascus day. |
-| GET /api/warnings | Employee, manager, CEO | `employeeId?`. Scope self/team/all. Employees see approved warnings and their responses. |
-| GET /api/warnings/policy | CEO | Lists ladder levels, thresholds, lookback and enabled state. |
+| GET /api/warnings | Employee, manager, CEO | `employeeId?`. Scope self/team/all. Employees see approved warnings and their responses. Use Arabic `levelLabel`, `statusLabel`, and the response `kindLabel` for display. |
+| GET /api/warnings/policy | CEO | Lists ladder levels, Arabic `levelLabel`, thresholds, lookback and enabled state. Absences and late arrivals both count. |
 | PUT /api/warnings/policy/:level | CEO | `minimumEvents, lookbackDays, enabled`. Levels `notice, written-warning, formal-action`. |
 | PUT /api/warnings/:id/decision | Manager, CEO | `decision: approved\|rejected, reason`. Approval creates the employee's notice. |
 | POST /api/warnings/:id/responses | Employee | `kind: response\|appeal, body`; one per kind on their approved warning. |
@@ -99,7 +101,7 @@ All authenticated accounts belong to `general`. Project channels use `project-<i
 
 | Method and path | Roles | Input and result |
 |---|---|---|
-| GET /api/notifications | All | Own notifications. |
+| GET /api/notifications | All | Own notifications with Arabic system-generated title and message. |
 | GET /api/notifications/unread-count | All | Own unread notification count. |
 | PUT /api/notifications/:notificationId/read | All | Marks own notification as read. |
 | PUT /api/notifications/mark-all-read | All | Marks own notifications read. |
