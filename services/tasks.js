@@ -1,6 +1,7 @@
 const { db, transaction, fail, id } = require('./database');
 const access = require('./access');
-const { deadline } = require('./businessTime');
+const { deadline, localDay } = require('./businessTime');
+const attendance = require('./attendanceState');
 
 const transitions = {
   pending: ['in-progress', 'blocked'],
@@ -13,22 +14,36 @@ const priorities = ['low', 'normal', 'high', 'urgent'];
 
 async function stopTimer(connection, task, state, reason, at = new Date()) {
   if (task.timerState !== 'running' || !task.timerStartedAt) return false;
-  const elapsed = Math.max(0, Math.floor((at - task.timerStartedAt) / 1000));
+  const endedAt = await attendance.timerEnd(connection, task, at);
+  const capped = endedAt < at;
+  const stopReason = capped ? 'shift-end' : reason;
+  const elapsed = Math.max(0, Math.floor((endedAt - task.timerStartedAt) / 1000));
   const [entry] = await connection.execute(
     'UPDATE task_time_entries SET ended_at = ?, stop_reason = ? WHERE task_id = ? AND ended_at IS NULL',
-    [at, reason, task.id]
+    [endedAt, stopReason, task.id]
   );
   if (!entry.affectedRows && task.assignedTo) {
     await connection.execute(
       'INSERT INTO task_time_entries (task_id, employee_id, started_at, ended_at, stop_reason) VALUES (?, ?, ?, ?, ?)',
-      [task.id, task.assignedTo, task.timerStartedAt, at, reason]
+      [task.id, task.assignedTo, task.timerStartedAt, endedAt, stopReason]
     );
   }
   await connection.execute(
     'UPDATE task SET timerState = ?, timerStartedAt = NULL, actualTimeSpentSeconds = actualTimeSpentSeconds + ? WHERE id = ?',
-    [state, elapsed, task.id]
+    [capped ? 'stopped' : state, elapsed, task.id]
   );
   return true;
+}
+
+async function stopEmployeeTimers(connection, employeeId, reason, at, workDate = null) {
+  const [running] = await connection.execute(
+    "SELECT * FROM task WHERE assignedTo = ? AND timerState = 'running' FOR UPDATE", [employeeId]
+  );
+  for (const task of running) {
+    if (!workDate || (task.timerStartedAt && localDay(task.timerStartedAt) === workDate)) {
+      await stopTimer(connection, task, 'stopped', reason, at);
+    }
+  }
 }
 
 async function lockedTask(actor, taskId, connection) {
@@ -90,12 +105,15 @@ async function timer(actor, taskId, action) {
     if (action === 'start') {
       if (task.isLocked) fail(423, 'Task dependency is incomplete');
       if (task.status !== 'in-progress') fail(409, 'Task must be in progress');
+      const at = new Date();
+      const record = await attendance.openAttendance(connection, actor.id, localDay(at), true);
+      if (!record || record.scheduled_end <= at) fail(409, 'يلزم تسجيل حضور مفتوح قبل نهاية الدوام لتشغيل المؤقت');
+      if (await attendance.activeBreak(connection, record.id)) fail(409, 'لا يمكن تشغيل المؤقت أثناء الاستراحة');
       const [[running]] = await connection.execute(
         "SELECT id FROM task WHERE assignedTo = ? AND timerState = 'running' LIMIT 1 FOR UPDATE",
         [actor.id]
       );
       if (running) fail(409, 'A timer is already running');
-      const at = new Date();
       await connection.execute("UPDATE task SET timerState = 'running', timerStartedAt = ? WHERE id = ?", [at, task.id]);
       await connection.execute(
         'INSERT INTO task_time_entries (task_id, employee_id, started_at) VALUES (?, ?, ?)', [task.id, actor.id, at]
@@ -138,9 +156,10 @@ async function metrics(actor, taskId) {
     'SELECT COALESCE(SUM(TIMESTAMPDIFF(SECOND, started_at, COALESCE(ended_at, UTC_TIMESTAMP()))), 0) AS seconds ' +
     'FROM task_block_intervals WHERE task_id = ?', [id(taskId)]
   );
+  const endedAt = task.timerStartedAt ? await attendance.timerEnd(db, task, new Date()) : null;
   return { proposedEstimateMinutes: task.proposed_estimate_minutes, approvedEstimateMinutes: task.approved_estimate_minutes,
-    actualSeconds: task.actualTimeSpentSeconds + (task.timerStartedAt ? Math.max(0, Math.floor((Date.now() - task.timerStartedAt) / 1000)) : 0),
+    actualSeconds: task.actualTimeSpentSeconds + (task.timerStartedAt ? Math.max(0, Math.floor((endedAt - task.timerStartedAt) / 1000)) : 0),
     blockedSeconds: Number(blocked.seconds) };
 }
 
-module.exports = { changeStatus, review, timer, stopTimer, settings, estimate, metrics };
+module.exports = { changeStatus, review, timer, stopTimer, stopEmployeeTimers, settings, estimate, metrics };

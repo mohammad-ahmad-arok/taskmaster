@@ -1,7 +1,7 @@
 const bcrypt = require('bcryptjs');
 const { ROLE_TABLES } = require('../config/roles');
 const { transaction, fail, id } = require('./database');
-const { stopTimer } = require('./tasks');
+const { stopEmployeeTimers } = require('./tasks');
 const { date } = require('./businessTime');
 const presence = require('../sockets/presenceStore');
 
@@ -63,11 +63,11 @@ async function changeActive(actor, role, accountId, active) {
     const [[account]] = await connection.execute('SELECT id FROM ' + table + ' WHERE id = ?' + scope + ' FOR UPDATE', values);
     if (!account) fail(404, 'Account not found');
     if (!active && role === 'employee') {
-      const [running] = await connection.execute("SELECT * FROM task WHERE assignedTo = ? AND timerState = 'running' FOR UPDATE", [target]);
-      for (const task of running) await stopTimer(connection, task, 'stopped', 'account-deactivated');
+      await stopEmployeeTimers(connection, target, 'account-deactivated', new Date());
     }
-    await connection.execute('UPDATE ' + table + ' SET is_active = ?, session_version = session_version + 1 WHERE id = ? AND is_active <> ?',
-      [active ? 1 : 0, target, active ? 1 : 0]);
+    const startOfEligibility = role === 'employee' && active ? ', absence_eligible_since = UTC_TIMESTAMP(3)' : '';
+    await connection.execute('UPDATE ' + table + ' SET is_active = ?, session_version = session_version + 1' + startOfEligibility +
+      ' WHERE id = ? AND is_active <> ?', [active ? 1 : 0, target, active ? 1 : 0]);
   });
   if (!active) presence.disconnectAccount(table, target);
 }

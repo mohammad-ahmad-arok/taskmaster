@@ -26,7 +26,6 @@ async function report(actor, query) {
       scope ? [actor.id] : []);
   }
   const now = new Date();
-  const today = time.localDay(now);
   const result = [];
   for (const worker of workers) {
     const [records] = await db.execute('SELECT * FROM attendance_days WHERE employee_id = ? AND work_date >= ? AND work_date < ?',
@@ -37,9 +36,15 @@ async function report(actor, query) {
       const day = time.nextDay(first, i);
       const record = byDate.get(day);
       const config = record ? null : await attendance.schedule(db, worker.id, day);
-      if (!record) {
-        days.push({ date: day, scheduledWorkday: config.workday, arrival: null, departure: null, attendanceSeconds: null,
-          lateMinutes: null, earlyLeaveMinutes: null, breakSeconds: null, taskSeconds: null, unaccountedSeconds: null, needsReview: false });
+      if (!record || record.attendance_status === 'absent') {
+        const workday = record ? Boolean(record.scheduled_workday) : config.workday;
+        const absent = Boolean(record && workday);
+        days.push({ date: day, scheduledWorkday: workday,
+          attendanceStatus: absent ? 'absent' : record ? 'excused' : 'unrecorded',
+          arrival: null, departure: null, attendanceSeconds: absent ? 0 : null,
+          lateMinutes: null, earlyLeaveMinutes: null, breakSeconds: absent ? 0 : null,
+          breakOverrunSeconds: absent ? 0 : null, taskSeconds: absent ? 0 : null,
+          unaccountedSeconds: absent ? 0 : null, needsReview: false });
         continue;
       }
       const [breaks] = await db.execute('SELECT started_at, ended_at FROM attendance_breaks WHERE attendance_id = ? ORDER BY started_at', [record.id]);
@@ -64,16 +69,19 @@ async function report(actor, query) {
         }
       }
       const total = end ? seconds(start, end) : null;
+      const allowedBreakSeconds = Math.min(breakSeconds, record.break_allowance_minutes * 60);
       const workday = Boolean(record.scheduled_workday);
       const late = Math.max(0, Math.floor((start - record.scheduled_start) / 60000) - record.grace_minutes);
-      days.push({ date: day, scheduledWorkday: workday, arrival: start, departure: end, attendanceSeconds: total,
+      days.push({ date: day, scheduledWorkday: workday, attendanceStatus: 'present', arrival: start, departure: end, attendanceSeconds: total,
         lateMinutes: workday ? late : 0, earlyLeaveMinutes: end ? (workday ? Math.floor(seconds(end, record.scheduled_end) / 60) : 0) : null,
-        breakSeconds: end ? breakSeconds : null, breakAllowanceMinutes: record.break_allowance_minutes, taskSeconds,
-        unaccountedSeconds: end ? Math.max(0, total - breakSeconds - taskSeconds) : null,
-        needsReview: Boolean(record.needs_review || (!end && day < today)) });
+        breakSeconds: end ? breakSeconds : null, breakOverrunSeconds: end ? breakSeconds - allowedBreakSeconds : null,
+        breakAllowanceMinutes: record.break_allowance_minutes, taskSeconds,
+        unaccountedSeconds: end ? Math.max(0, total - allowedBreakSeconds - taskSeconds) : null,
+        needsReview: Boolean(record.needs_review || (!end && now >= record.scheduled_end)) });
     }
-    const keys = ['attendanceSeconds', 'lateMinutes', 'earlyLeaveMinutes', 'breakSeconds', 'taskSeconds', 'unaccountedSeconds'];
+    const keys = ['attendanceSeconds', 'lateMinutes', 'earlyLeaveMinutes', 'breakSeconds', 'breakOverrunSeconds', 'taskSeconds', 'unaccountedSeconds'];
     const totals = Object.fromEntries(keys.map(key => [key, days.reduce((sum, day) => sum + (day[key] ?? 0), 0)]));
+    totals.absentDays = days.filter(day => day.attendanceStatus === 'absent').length;
     result.push({ employeeId: worker.id, name: worker.name, days, totals });
   }
   return result;

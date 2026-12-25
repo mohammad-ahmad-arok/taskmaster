@@ -2,6 +2,7 @@ const { db, transaction, fail, id } = require('./database');
 const access = require('./access');
 const time = require('./businessTime');
 const tasks = require('./tasks');
+const { activeBreak } = require('./attendanceState');
 
 const defaults = { starts_at: '09:00:00', ends_at: '17:00:00', grace_minutes: 15, break_minutes: 30, day_off: 5 };
 const dayOf = value => typeof value === 'string' ? value.slice(0, 10) : value.toISOString().slice(0, 10);
@@ -26,12 +27,12 @@ async function schedule(connection, employeeId, day) {
     workday: new Date(day + 'T00:00:00Z').getUTCDay() !== setting.day_off && !exception.holiday && !exception.leave_day };
 }
 
-async function createDay(connection, employeeId, day, clockIn, clockOut = null) {
-  const config = await schedule(connection, employeeId, day);
+async function createDay(connection, employeeId, day, clockIn, clockOut = null, snapshot = null) {
+  const config = snapshot || await schedule(connection, employeeId, day);
   const [result] = await connection.execute(
     'INSERT INTO attendance_days (employee_id, work_date, clock_in, clock_out, scheduled_start, scheduled_end, grace_minutes, ' +
-    'break_allowance_minutes, scheduled_workday) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [employeeId, day, clockIn, clockOut, config.start, config.end, config.grace_minutes, config.break_minutes, config.workday ? 1 : 0]
+    'break_allowance_minutes, scheduled_workday, attendance_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [employeeId, day, clockIn, clockOut, config.start, config.end, config.grace_minutes, config.break_minutes, config.workday ? 1 : 0, clockIn ? 'present' : 'absent']
   );
   return result.insertId;
 }
@@ -46,28 +47,30 @@ async function punches(actor, action) {
     const [[record]] = await connection.execute('SELECT * FROM attendance_days WHERE employee_id = ? AND work_date = ? FOR UPDATE', [actor.id, day]);
     let recordId = record?.id;
     if (action === 'clock-in') {
-      if (record) fail(409, 'Attendance already exists for today');
-
-      recordId = await createDay(connection, actor.id, day, now);
+      if (record?.attendance_status === 'present') fail(409, 'Attendance already exists for today');
+      if (record) {
+        await connection.execute("UPDATE attendance_days SET clock_in = ?, attendance_status = 'present' WHERE id = ?", [now, record.id]);
+      } else {
+        recordId = await createDay(connection, actor.id, day, now);
+      }
     } else {
-      if (!record || record.clock_out) fail(409, 'There is no open attendance for today');
-      const [[activeBreak]] = await connection.execute(
-        'SELECT id FROM attendance_breaks WHERE attendance_id = ? AND ended_at IS NULL FOR UPDATE', [recordId]
-      );
+      if (!record?.clock_in || record.clock_out) fail(409, 'There is no open attendance for today');
+      const breakRecord = await activeBreak(connection, recordId);
       if (action === 'break-start') {
-        if (activeBreak) fail(409, 'A break is already active');
+        if (breakRecord) fail(409, 'A break is already active');
+        await tasks.stopEmployeeTimers(connection, actor.id, 'break-start', now);
         await connection.execute('INSERT INTO attendance_breaks (attendance_id, started_at) VALUES (?, ?)', [recordId, now]);
       } else if (action === 'break-end') {
-        if (!activeBreak) fail(409, 'There is no active break');
-        await connection.execute('UPDATE attendance_breaks SET ended_at = ? WHERE id = ?', [now, activeBreak.id]);
+        if (!breakRecord) fail(409, 'There is no active break');
+        await connection.execute('UPDATE attendance_breaks SET ended_at = ? WHERE id = ?', [now, breakRecord.id]);
       } else {
-        if (activeBreak) fail(409, 'End the active break before clocking out');
-        const [running] = await connection.execute("SELECT * FROM task WHERE assignedTo = ? AND timerState = 'running' FOR UPDATE", [actor.id]);
-        for (const task of running) await tasks.stopTimer(connection, task, 'stopped', 'clock-out', now);
-        await connection.execute('UPDATE attendance_days SET clock_out = ?, needs_review = FALSE WHERE id = ?', [now, recordId]);
+        if (breakRecord) fail(409, 'End the active break before clocking out');
+        await tasks.stopEmployeeTimers(connection, actor.id, 'clock-out', now);
+        await connection.execute('UPDATE attendance_days SET clock_out = ?, needs_review = ? WHERE id = ?',
+          [now, record.needs_review || now > record.scheduled_end ? 1 : 0, recordId]);
       }
     }
-    await audit(connection, actor, actor.id, day, action, { attendanceId: recordId, at: now }, now);
+    await audit(connection, actor, actor.id, day, action, { attendanceId: recordId, at: now, previousStatus: record?.attendance_status ?? null }, now);
     return { attendanceId: recordId, workDate: day, at: now };
   });
 }
@@ -168,13 +171,13 @@ async function decideCorrection(actor, correctionId, input) {
       const proposed = correctionInput(day, asJson(request.proposed));
       const [[record]] = await connection.execute('SELECT * FROM attendance_days WHERE employee_id = ? AND work_date = ? FOR UPDATE',
         [request.employee_id, day]);
-      if (record && !record.clock_out && day === time.localDay()) fail(409, 'Today has an active attendance record');
+      if (record?.clock_in && !record.clock_out && !record.needs_review && day === time.localDay()) fail(409, 'Today has an active attendance record');
       let recordId = record?.id;
       if (recordId) {
         const [breaks] = await connection.execute('SELECT * FROM attendance_breaks WHERE attendance_id = ?', [recordId]);
         before = { record, breaks };
         await connection.execute('DELETE FROM attendance_breaks WHERE attendance_id = ?', [recordId]);
-        await connection.execute('UPDATE attendance_days SET clock_in = ?, clock_out = ?, needs_review = FALSE WHERE id = ?',
+        await connection.execute("UPDATE attendance_days SET clock_in = ?, clock_out = ?, attendance_status = 'present', needs_review = FALSE WHERE id = ?",
           [proposed.clockIn, proposed.clockOut, recordId]);
       } else {
         recordId = await createDay(connection, request.employee_id, day, proposed.clockIn, proposed.clockOut);
@@ -201,4 +204,4 @@ async function list(actor, employeeId, kind) {
   return rows;
 }
 
-module.exports = { punches, setSchedule, setException, requestCorrection, decideCorrection, list, schedule, audit, dayOf };
+module.exports = { punches, setSchedule, setException, requestCorrection, decideCorrection, list, schedule, createDay, audit, dayOf };
