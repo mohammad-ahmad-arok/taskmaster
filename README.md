@@ -45,6 +45,6 @@ Lateness uses actual clock-in against the captured Damascus start and grace. Fri
 
 Create an empty disposable MySQL database such as `taskmaster_test`, set the five `TEST_DB_*` settings in the invoking environment and run `npm test`. The test user needs schema creation and modify privileges in that database. The suite checks both fresh and repeated migration execution and leaves its fixture data for inspection. Use a new empty database for the next run.
 
-Run `npm audit --omit=dev` to check production dependencies. Nodemailer and Google APIs were upgraded across major versions to resolve audit findings. Verify SMTP and Drive using your own staging configuration.
+Run `npm audit` to check production and development dependencies. The Jest-only dependency overrides select patched versions of glob and minimatch. Nodemailer and Google APIs were upgraded across major versions to resolve audit findings. Verify SMTP and Drive using your own staging configuration.
 
 [API reference](docs/API.md) · [Frontend changes](docs/FRONTEND_CHANGES.md) · [Implementation plan](PLAN.md)

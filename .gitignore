@@ -27,3 +27,6 @@ task-master.postman_collection.json
 schema_agency_erp.sql
 uploads/
 .test-db/
+
+
+coverage/
