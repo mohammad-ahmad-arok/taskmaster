@@ -20,7 +20,7 @@ function fail(status, message) {
 }
 
 function id(value) {
-  if ((typeof value !== 'number' && !/^\d+$/.test(value ?? '')) ||
+  if ((typeof value !== 'number' && (typeof value !== 'string' || !/^\d+$/.test(value))) ||
       !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 2147483647) {
     fail(400, 'Invalid identifier');
   }
