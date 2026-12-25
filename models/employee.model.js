@@ -6,15 +6,16 @@ const db = require('../config/db');
 // controller, which is gated by requireRole('ceo')) select it.
 
 const Employee = {
-  getAll: (callback) => {
+  getAll: (managerId, callback) => {
     db.query(
       `SELECT e.id AS user_id, e.name, e.email, e.position, e.department,
               e.joined_date, e.manager_id,
               t.id AS task_id, t.title, t.description, t.status, t.deadline
        FROM employees e
        LEFT JOIN task t ON t.assignedTo = e.id
+       WHERE (? IS NULL OR e.manager_id = ?)
        ORDER BY e.id`,
-      callback
+      [managerId, managerId], callback
     );
   },
 

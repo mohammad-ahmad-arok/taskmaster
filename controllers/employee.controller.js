@@ -1,10 +1,12 @@
+const { employee } = require('../services/access');
+const { changeActive } = require('../services/accounts');
 const Employee = require('../models/employee.model');
 const { createAccount } = require('../utils/createAccount');
 const { notifyEmployeeAdded } = require('../utils/notificationHelper');
 
 // get all employees (never includes internal_cost_rate — see financial.controller.js)
 exports.getAllEmployee = (req, res) => {
-    Employee.getAll((err, rows) => {
+    Employee.getAll(req.user.role === 'team_manager' ? req.user.id : null, (err, rows) => {
         if (err) return res.status(500).json({ error: 'Database Error' });
 
         const grouped = {};
@@ -39,7 +41,7 @@ exports.getAllEmployee = (req, res) => {
 };
 
 // get employee by id
-exports.getOneEmployee = (req, res) => {
+exports.getOneEmployee = async (req, res) => {
     const employeeId = req.params.id;
     const requester = req.user;
 
@@ -48,6 +50,7 @@ exports.getOneEmployee = (req, res) => {
         return res.status(403).json({ error: 'Forbidden' });
     }
 
+    await employee(requester, employeeId);
     Employee.getOne(employeeId, (err, rows) => {
         if (err) return res.status(500).json({ error: 'Database Error' });
         if (rows.length === 0) return res.status(404).json({ error: 'Employee not found' });
@@ -114,11 +117,11 @@ exports.addEmployee = async (req, res) => {
 
     createAccount('employee', fields, (err, created) => {
         if (err) {
-            if (err.message === 'EMAIL_IN_USE') return res.status(409).json({ error: 'Email already in use' });
+            if (err.expose) return res.status(err.status).json({ error: err.message });
             return res.status(500).json({ error: 'Error creating employee' });
         }
 
-        notifyEmployeeAdded(name, requester.id).catch(() => {});
+        notifyEmployeeAdded(name, created.id, requester.role === 'team_manager' ? requester.id : null).catch(() => {});
 
         res.status(201).json({
             success: true,
@@ -128,20 +131,7 @@ exports.addEmployee = async (req, res) => {
 };
 
 // delete employee
-exports.deleteemployee = (req, res) => {
-    const employeeId = req.params.id;
-
-    if (!employeeId) {
-        return res.status(400).json({ error: 'Employee ID is required' });
-    }
-
-    Employee.delete(employeeId, (err, result) => {
-        if (err) return res.status(500).json({ error: 'Error deleting employee' });
-        if (result.affectedRows === 0) return res.status(404).json({ error: 'Employee not found' });
-
-        const AuthIndex = require('../models/authIndex.model');
-        AuthIndex.deleteByRoleRow('employees', employeeId, () => {});
-
-        res.status(200).json({ message: 'Employee deleted successfully' });
-    });
+exports.deleteemployee = async (req, res) => {
+    await changeActive(req.user, 'employee', req.params.id, false);
+    res.json({ message: 'Employee deactivated' });
 };
