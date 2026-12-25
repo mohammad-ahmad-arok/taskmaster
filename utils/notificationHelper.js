@@ -158,7 +158,7 @@ const notifyStatusChanged = async (taskId, newStatus, changedByUserId, actorTabl
             role_table: s.role_table, role_id: s.role_id,
             type: 'status_changed',
             title: '🔄 تحديث حالة المهمة',
-            message: `تم تغيير حالة مهمة "${task.title}" إلى "${statusLabels[newStatus] || newStatus}"`,
+            message: `تم تغيير حالة مهمة "${task.title}" إلى "${statusLabels[newStatus] || 'تم تحديث حالة المهمة'}"`,
             task_id: taskId,
         }));
 

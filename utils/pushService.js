@@ -89,16 +89,16 @@ const buildEmailHtml = (title, message, taskId = null, roleTable = 'employees') 
         : '';
 
     return `
-    <div style="font-family:Arial,sans-serif;direction:rtl;max-width:560px;margin:0 auto;background:#f8fafc;padding:24px;border-radius:12px;">
+    <div lang="ar" dir="rtl" style="font-family:Arial,sans-serif;direction:rtl;max-width:560px;margin:0 auto;background:#f8fafc;padding:24px;border-radius:12px;">
       <div style="background:#0f172a;padding:16px 24px;border-radius:8px 8px 0 0;">
-        <h1 style="color:#fff;margin:0;font-size:20px;">Agency ERP Mini</h1>
+        <h1 style="color:#fff;margin:0;font-size:20px;">إدارة المهام</h1>
       </div>
       <div style="background:#fff;padding:24px;border-radius:0 0 8px 8px;border:1px solid #e2e8f0;">
         <h2 style="color:#1e293b;font-size:18px;margin-top:0;">${escapeHtml(title)}</h2>
         <p style="color:#475569;font-size:15px;line-height:1.6;">${escapeHtml(message)}</p>
         ${taskLink}
         <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;">
-        <p style="color:#94a3b8;font-size:12px;margin:0;">هذا البريد تم إرساله تلقائياً من نظام Agency ERP Mini</p>
+        <p style="color:#94a3b8;font-size:12px;margin:0;">هذا البريد تم إرساله تلقائياً من نظام إدارة المهام</p>
       </div>
     </div>`;
 };

@@ -101,7 +101,7 @@ exports.createTaskNote = async (req, res) => {
                 return res.status(500).json({ error: 'Error creating new Task note' });
             }
 
-            notifyNoteAdded(task_id, authorName, authorId, content || `Shared ${attachment_type === 'drive' ? 'a file' : 'a link'}`, req.user.roleTable).catch(err =>
+            notifyNoteAdded(task_id, authorName, authorId, content || (attachment_type === 'drive' ? 'شارك ملفًا' : 'شارك رابطًا'), req.user.roleTable).catch(err =>
                 console.error('Notification error (note added):', err)
             );
 
