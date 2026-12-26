@@ -254,8 +254,18 @@ test('approved correction preserves audit and generates a single notice and prop
   const reviewed = await request('get', '/api/warnings?employeeId=' + people.worker.id, people.manager).expect(200);
   const proposal = reviewed.body.data.find(row => row.status === 'proposed');
   expect(proposal).toBeDefined();
+  await request('get', '/api/warnings', people.qa).expect(403);
+  await request('get', '/api/warnings/policy', people.manager).expect(403);
+  await request('put', '/api/warnings/' + proposal.id + '/decision', people.otherManager).send({ decision:'approved', reason:'Test' }).expect(404);
   await request('put', '/api/warnings/' + proposal.id + '/decision', people.manager).send({ decision: 'approved', reason: 'Reviewed' }).expect(200);
   await request('post', '/api/warnings/' + proposal.id + '/responses', people.worker).send({ kind: 'appeal', body: 'Power outage' }).expect(201);
+  await request('post', '/api/warnings/' + proposal.id + '/responses', people.worker).send({ kind:'appeal', body:'Again' }).expect(409);
+  await request('post', '/api/warnings/' + proposal.id + '/responses', people.worker).send({ kind:'response', body:'Received' }).expect(201);
+  for (const type of ['warning_proposed','warning_appeal','warning_response']) {
+    const [rows] = await sql.execute('SELECT role_table,role_id FROM notifications WHERE type = ? AND message = ? ORDER BY role_table',
+      [type, 'مراجعة الإنذار رقم ' + proposal.id]);
+    expect(rows).toEqual([{role_table:'ceo',role_id:people.ceo.id},{role_table:'team_managers',role_id:people.manager.id}]);
+  }
 });
 
 test('chat authorizes REST and socket subscriptions, counts unread and revokes active sockets', async () => {

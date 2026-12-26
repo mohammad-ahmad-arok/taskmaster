@@ -57,7 +57,7 @@ async function publish(actor, topic, audience, notice) {
   function include(table, id) {
     if (id) recipients.set(table + ':' + id, {role_table:table, role_id:id});
   }
-  include(actor.roleTable, actor.id);
+  if (actor) include(actor.roleTable, actor.id);
   for (const role of audience.roles || []) {
     const table = ROLE_TABLES[role];
     const [rows] = await sql.execute('SELECT id FROM ' + table + ' WHERE is_active = 1');
@@ -69,7 +69,7 @@ async function publish(actor, topic, audience, notice) {
     if (worker?.manager_id) include('team_managers', worker.manager_id);
   }
   for (const r of recipients.values()) signal(r.role_table, r.role_id, topic);
-  recipients.delete(actor.roleTable + ':' + actor.id);
+  if (actor) recipients.delete(actor.roleTable + ':' + actor.id);
   if (notice) await saveAndPushBulk([...recipients.values()].map(r => ({...r, ...notice})));
 }
 
@@ -134,6 +134,24 @@ function standupSubmitted(actor, date, blocked) {
   })());
 }
 
+function warningChanged(actor, action, warningId, employee) {
+  const titles = {
+    proposed:'مقترح إنذار للمراجعة', approved:'اعتماد إنذار', rejected:'رفض مقترح إنذار',
+    appeal:'اعتراض جديد على إنذار', response:'رد جديد على إنذار', policy:'تعديل سلّم الإنذارات'
+  };
+  return dispatch((async () => {
+    if (action === 'approved') {
+      // The employee notice was already persisted by the decision transaction.
+      signal('employees', employee, 'warnings');
+      signal('employees', employee, 'notifications');
+    }
+    await publish(actor, 'warnings', {roles:['ceo'], employee, managementOnly:true}, {
+      type:'warning_' + action, title:titles[action],
+      message:warningId ? 'مراجعة الإنذار رقم ' + warningId : 'تم تحديث إعدادات الحضور'
+    });
+  })());
+}
+
 function workspaceChanged(actor,topic,title,employee) {
   const roles = topic === 'templates' ? ['ceo','team_manager'] :
     ['projects','team'].includes(topic) ? ['ceo','qa'] : ['ceo'];
@@ -147,4 +165,4 @@ async function templateApplied(actor,projectId) {
   })());
 }
 
-module.exports = { standupSubmitted, attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };
+module.exports = { warningChanged, standupSubmitted, attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };

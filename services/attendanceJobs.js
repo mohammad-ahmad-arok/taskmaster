@@ -58,7 +58,7 @@ async function detectDay(day, deployedAt, now) {
     '(SELECT 1 FROM attendance_days a WHERE a.employee_id = e.id AND a.work_date = ?) ORDER BY e.id', [day]
   );
   for (const { id } of employees) {
-    await transaction(async connection => {
+    const proposal = await transaction(async connection => {
       const [[employee]] = await connection.execute(
         'SELECT created_at, absence_eligible_since FROM employees WHERE id = ? AND is_active = 1 FOR UPDATE', [id]
       );
@@ -72,8 +72,9 @@ async function detectDay(day, deployedAt, now) {
           config.start < (employee.absence_eligible_since || employee.created_at)) return;
       const attendanceId = await createDay(connection, id, day, null, null, config);
       await audit(connection, systemActor, id, day, 'absence-recorded', { attendanceId }, now);
-      await registerIncident(connection, id, { id: attendanceId, kind: 'absence', work_date: day });
+      return registerIncident(connection, id, { id: attendanceId, kind: 'absence', work_date: day });
     });
+    if (proposal) await require('../utils/notificationHelper').warningChanged(null, 'proposed', proposal, id);
   }
 }
 

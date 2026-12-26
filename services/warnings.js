@@ -17,7 +17,7 @@ async function evaluate() {
     'AND a.work_date >= ? AND n.event_key IS NULL AND ' + incident + ' ORDER BY a.work_date, a.id LIMIT 100', [earliest]
   );
   for (const candidate of candidates) {
-    await transaction(async connection => {
+    const proposal = await transaction(async connection => {
       const [[employee]] = await connection.execute('SELECT id FROM employees WHERE id = ? AND is_active = 1 FOR UPDATE', [candidate.employee_id]);
       if (!employee) return;
       const [[record]] = await connection.execute(
@@ -25,8 +25,9 @@ async function evaluate() {
         'FROM attendance_days WHERE id = ? AND scheduled_workday = TRUE AND ' + incident + ' FOR UPDATE', [candidate.id]
       );
       if (!record) return;
-      await registerIncident(connection, employee.id, record);
+      return registerIncident(connection, employee.id, record);
     });
+    if (proposal) await require('../utils/notificationHelper').warningChanged(null, 'proposed', proposal, candidate.employee_id);
   }
 }
 
@@ -47,9 +48,9 @@ async function registerIncident(connection, employeeId, record) {
       "AND status IN ('proposed','approved') AND created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT 1",
       [employeeId, rule.level, rule.lookback_days]);
     if (previous) break;
-    await connection.execute('INSERT INTO workplace_warnings (employee_id, attendance_id, level, evidence, created_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id = id',
+    const [insert] = await connection.execute('INSERT INTO workplace_warnings (employee_id, attendance_id, level, evidence, created_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id = id',
       [employeeId, record.id, rule.level, JSON.stringify({ datesFrom: since, datesTo: record.work_date, attendanceIds: events.map(event => event.id), attendanceEvents: events })]);
-    break;
+    return insert.insertId;
   }
 }
 
@@ -107,6 +108,7 @@ async function decide(actor, warningId, input) {
       await queue(connection, 'warning:' + warning.id, { roleId: warning.employee_id, type: 'attendance_warning',
         ...text.warningNotice(warning.level) });
     }
+    return warning.employee_id;
   });
 }
 
