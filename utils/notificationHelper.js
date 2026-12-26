@@ -110,6 +110,20 @@ function shiftChanged(actor, action) {
   })());
 }
 
+function attendanceChanged(actor, employee, title, correctionId) {
+  return dispatch((async () => {
+    if (correctionId) {
+      const [[request]] = await sql.execute('SELECT employee_id FROM attendance_corrections WHERE id = ?', [correctionId]);
+      employee = request.employee_id;
+    }
+    const roles = employee ? ['ceo'] : ['ceo','employee','team_manager'];
+    const [[worker]] = employee ? await sql.execute('SELECT name FROM employees WHERE id = ?', [employee]) : [[null]];
+    await publish(actor, 'shift', {employee, roles}, {
+      type:'shift_update', title, message:worker ? worker.name + ' · ' + title : title
+    });
+  })());
+}
+
 function workspaceChanged(actor,topic,title,employee) {
   const roles = topic === 'templates' ? ['ceo','team_manager'] :
     ['projects','team'].includes(topic) ? ['ceo','qa'] : ['ceo'];
@@ -123,4 +137,4 @@ async function templateApplied(actor,projectId) {
   })());
 }
 
-module.exports = { saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };
+module.exports = { attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };
