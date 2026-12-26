@@ -96,6 +96,15 @@ afterAll(async () => {
   if (sql) await sql.end();
 });
 
+test.each(['ceo', 'manager', 'qa'])('directory returns the correct scope for %s', async key => {
+  const { body } = await request('get', '/api/user/getall', people[key]).expect(200);
+  const expected = key === 'manager' ? [people.worker] : Object.values(people);
+  expect(body.data.map(row => row.email).sort()).toEqual(expected.map(person => person.email).sort());
+  for (const row of body.data) {
+    expect(Object.keys(row).sort()).toEqual(['email', 'id', 'name', 'role']);
+  }
+});
+
 test('login is generic and CORS allows only configured browser origins', async () => {
   const missing = await client.post('/api/auth/login').send({ email: 'absent@test.invalid', password }).expect(401);
   const wrong = await client.post('/api/auth/login').send({ email: people.worker.email, password: 'wrong' }).expect(401);

@@ -17,8 +17,9 @@ const CREATION_PERMISSIONS = {
 // Available to ceo/team_manager/qa for assigning tasks etc.
 exports.getUsers = (req, res) => {
   if (req.user.role === 'team_manager') {
-    return db.query("SELECT id, name, email, 'employee' AS role FROM employees WHERE manager_id = ? ORDER BY name",
+    db.query("SELECT id, name, email, 'employee' AS role FROM employees WHERE manager_id = ? ORDER BY name",
       [req.user.id], (err, rows) => err ? res.status(500).json({ error: 'Database Error' }) : res.json({ success: true, data: rows }));
+    return;
   }
   const sql = `
     SELECT id, name, email, 'ceo' AS role FROM ceo
