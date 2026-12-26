@@ -2,7 +2,9 @@ const attendance = require('../services/attendance');
 const { report } = require('../services/attendanceReports');
 
 exports.punch = action => async (req, res) => {
-  res.json({ data: await attendance.punches(req.user, action) });
+  const data = await attendance.punches(req.user, action);
+  require('../utils/notificationHelper').shiftChanged(req.user, action);
+  res.json({ data });
 };
 exports.report = async (req, res) => res.json({ data: await report(req.user, req.query) });
 exports.schedule = async (req, res) => {

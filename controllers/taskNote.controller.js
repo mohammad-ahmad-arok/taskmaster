@@ -2,7 +2,7 @@ const fs = require('fs');
 const access = require('../services/access');
 const { db, id } = require('../services/database');
 const TaskNote = require('../models/taskNotes.model');
-const { notifyNoteAdded } = require('../utils/notificationHelper');
+const { taskChanged } = require('../utils/notificationHelper');
 const { getAccountName } = require('../utils/roleLookup');
 const { uploadFileToDrive } = require('../utils/googleDrive');
 
@@ -101,9 +101,7 @@ exports.createTaskNote = async (req, res) => {
                 return res.status(500).json({ error: 'Error creating new Task note' });
             }
 
-            notifyNoteAdded(task_id, authorName, authorId, content || (attachment_type === 'drive' ? 'شارك ملفًا' : 'شارك رابطًا'), req.user.roleTable).catch(err =>
-                console.error('Notification error (note added):', err)
-            );
+            taskChanged(req.user, task_id, 'note_added', 'ملاحظة جديدة', authorName);
 
             TaskNote.getByTaskId(task_id, (fetchErr, notes) => {
                 if (fetchErr) {

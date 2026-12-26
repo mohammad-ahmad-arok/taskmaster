@@ -19,6 +19,7 @@ const saveAndPushBulk = async (notifications) => {
             }
 
             for (const n of byRecipient.values()) {
+                signal(n.role_table, n.role_id, 'notifications');
                 const payload = {
                     title: n.title,
                     body: n.message,
@@ -39,202 +40,87 @@ const saveAndPushBulk = async (notifications) => {
 
 const saveAndPush = async (notification) => saveAndPushBulk([notification]);
 
-async function getManagers(employeeId, excludeId = null) {
-    if (!employeeId) return [];
-    const [rows] = await db.promise().execute(
-        'SELECT m.id FROM team_managers m JOIN employees e ON e.manager_id = m.id ' +
-        'WHERE e.id = ? AND m.is_active = 1 AND (? IS NULL OR m.id <> ?)',
-        [employeeId, excludeId, excludeId]
-    );
-    return rows.map(row => ({ role_table: 'team_managers', role_id: row.id }));
+const { signal } = require('../sockets/updates');
+const { ROLE_TABLES } = require('../config/roles');
+const sql = db.promise();
+
+const statuses = {
+  pending: 'قيد الانتظار', 'in-progress': 'قيد التنفيذ', blocked: 'متوقفة بسبب عائق',
+  'pending-internal-review': 'بانتظار المراجعة الداخلية',
+  'pending-client-approval': 'بانتظار موافقة العميل',
+  rejected: 'أُعيدت للتعديل', completed: 'مكتملة'
+};
+
+// A role and an id together identify one account. Never broadcast task contents.
+async function publish(actor, topic, audience, notice) {
+  const recipients = new Map();
+  function include(table, id) {
+    if (id) recipients.set(table + ':' + id, {role_table:table, role_id:id});
+  }
+  include(actor.roleTable, actor.id);
+  for (const role of audience.roles || []) {
+    const table = ROLE_TABLES[role];
+    const [rows] = await sql.execute('SELECT id FROM ' + table + ' WHERE is_active = 1');
+    rows.forEach(row => include(table, row.id));
+  }
+  if (audience.employee) {
+    const [[worker]] = await sql.execute('SELECT manager_id, is_active FROM employees WHERE id = ?', [audience.employee]);
+    if (worker?.is_active && !audience.managementOnly) include('employees', audience.employee);
+    if (worker?.manager_id) include('team_managers', worker.manager_id);
+  }
+  for (const r of recipients.values()) signal(r.role_table, r.role_id, topic);
+  recipients.delete(actor.roleTable + ':' + actor.id);
+  if (notice) await saveAndPushBulk([...recipients.values()].map(r => ({...r, ...notice})));
 }
 
-async function findTask(taskId) {
-    const [[task]] = await db.promise().execute('SELECT * FROM task WHERE id = ?', [taskId]);
-    return task;
+// Notification delivery is best effort and cannot change a committed mutation's result.
+function dispatch(job) {
+  return job.catch(error => console.error('Workspace notification failed', error.code || error.name));
 }
 
-// ─── Task Created ────────────────────────────────────────────────────────────
-const notifyTaskCreated = async (task, creatorId) => {
-    try {
-        const notifications = [
-            {
-                role_table: 'employees', role_id: task.assignedTo,
-                type: 'task_assigned',
-                title: '📋 مهمة جديدة تم تعيينها لك',
-                message: `تم تعيين مهمة "${task.title}" في مشروع "${task.projectName}" لك. الموعد النهائي: ${new Date(task.deadline).toLocaleDateString('ar-SA', { timeZone: 'Asia/Damascus' })}`,
-                task_id: task.id,
-            },
-        ];
-
-        const managers = await getManagers(task.assignedTo, creatorId);
-        managers.forEach(m => notifications.push({
-            role_table: m.role_table, role_id: m.role_id,
-            type: 'task_created',
-            title: '✅ مهمة جديدة تم إنشاؤها',
-            message: `تم إنشاء مهمة "${task.title}" وتعيينها لـ ${task.assignedToName} في مشروع "${task.projectName}"`,
-            task_id: task.id,
-        }));
-
-        await saveAndPushBulk(notifications);
-    } catch (err) {
-        console.error('notifyTaskCreated error:', err);
+function taskChanged(actor, taskOrId, type, title, detail = '') {
+  return dispatch((async () => {
+    const task = typeof taskOrId === 'object' ? taskOrId :
+      (await sql.execute('SELECT id, title, assignedTo FROM task WHERE id = ?', [taskOrId]))[0][0];
+    if (!task) return;
+    const message = '«' + task.title + '»' + (detail ? ' · ' + detail : '');
+    await publish(actor, 'tasks', {employee:task.assignedTo,roles:['ceo','qa']}, {
+      type, title, message, task_id:type === 'task_deleted' ? null : task.id
+    });
+    if (type === 'status_changed' && detail === statuses.completed) {
+      const [children] = await sql.execute('SELECT id,title,assignedTo FROM task WHERE dependsOnTaskId = ? AND isLocked = 0', [task.id]);
+      for (const child of children) await publish(actor, 'tasks', {employee:child.assignedTo}, {
+        type:'task_unlocked', title:'أصبحت المهمة متاحة', message:child.title, task_id:child.id
+      });
     }
-};
+  })());
+}
 
-// ─── Task Deleted ────────────────────────────────────────────────────────────
-const notifyTaskDeleted = async (taskId, taskTitle, assignedToId, assignedToName) => {
-    try {
-        const notifications = [
-            {
-                role_table: 'employees', role_id: assignedToId,
-                type: 'task_deleted',
-                title: '🗑️ تم حذف مهمة معيّنة لك',
-                message: `تم حذف المهمة "${taskTitle}" التي كانت معيّنة لك.`,
-                task_id: null,
-            },
-        ];
+function notifyStatusChanged(taskId, status, id, roleTable) {
+  return taskChanged({id,roleTable},taskId,'status_changed','تغيّرت حالة المهمة',statuses[status]);
+}
 
-        const managers = await getManagers(assignedToId);
-        managers.forEach(m => notifications.push({
-            role_table: m.role_table, role_id: m.role_id,
-            type: 'task_deleted',
-            title: '🗑️ تم حذف مهمة',
-            message: `تم حذف مهمة "${taskTitle}" التي كانت معيّنة لـ ${assignedToName}.`,
-            task_id: null,
-        }));
+function shiftChanged(actor, action) {
+  const labels = {'clock-in':'تسجيل حضور','clock-out':'تسجيل انصراف','break-start':'بدء استراحة','break-end':'انتهاء استراحة'};
+  return dispatch((async () => {
+    const [[worker]] = await sql.execute('SELECT name FROM employees WHERE id = ?', [actor.id]);
+    await publish(actor, 'shift', {employee:actor.id,roles:['ceo']}, {
+      type:'shift_'+action, title:labels[action], message:worker.name + ' · ' + labels[action]
+    });
+  })());
+}
 
-        await saveAndPushBulk(notifications);
-    } catch (err) {
-        console.error('notifyTaskDeleted error:', err);
-    }
-};
+function workspaceChanged(actor,topic,title,employee) {
+  const roles = topic === 'templates' ? ['ceo','team_manager'] :
+    ['projects','team'].includes(topic) ? ['ceo','qa'] : ['ceo'];
+  return dispatch(publish(actor,topic,{roles,employee,managementOnly:true},{type:topic+'_changed',title,message:title}));
+}
 
-// ─── Note Added ──────────────────────────────────────────────────────────────
-const notifyNoteAdded = async (taskId, noteAuthorName, noteAuthorId, content, actorTable) => {
-    try {
-        const task = await findTask(taskId);
-        if (!task) return;
+async function templateApplied(actor,projectId) {
+  return dispatch((async () => {
+    const [tasks] = await sql.execute('SELECT id,title,assignedTo FROM task WHERE projectId = ?', [projectId]);
+    for (const task of tasks) await taskChanged(actor, task, 'task_assigned', 'مهمة جديدة من قالب');
+  })());
+}
 
-        const managers = await getManagers(task.assignedTo);
-        const stakeholders = [...managers, { role_table: 'employees', role_id: task.assignedTo }]
-            .filter(s => !(s.role_table === actorTable && s.role_id === noteAuthorId));
-
-        const notifications = stakeholders.map(s => ({
-            role_table: s.role_table, role_id: s.role_id,
-            type: 'note_added',
-            title: '💬 ملاحظة جديدة على مهمة',
-            message: `أضاف ${noteAuthorName} ملاحظة على مهمة "${task.title}": "${content.substring(0, 80)}${content.length > 80 ? '...' : ''}"`,
-            task_id: taskId,
-        }));
-
-        await saveAndPushBulk(notifications);
-    } catch (err) {
-        console.error('notifyNoteAdded error:', err);
-    }
-};
-
-// ─── Status Changed ──────────────────────────────────────────────────────────
-const notifyStatusChanged = async (taskId, newStatus, changedByUserId, actorTable) => {
-    try {
-        const statusLabels = {
-            'pending': 'قيد الانتظار',
-            'in-progress': 'قيد التنفيذ',
-            'pending-internal-review': 'بانتظار المراجعة الداخلية',
-            'pending-client-approval': 'بانتظار موافقة العميل',
-            'completed': 'مكتملة ✅',
-            'blocked': 'محظورة 🚫',
-            'rejected': 'مرفوضة - تحتاج تعديل ✏️',
-        };
-
-        const task = await findTask(taskId);
-        if (!task) return;
-
-        const managers = await getManagers(task.assignedTo);
-        const stakeholders = [...managers, { role_table: 'employees', role_id: task.assignedTo }]
-            .filter(s => !(s.role_id === changedByUserId && s.role_table === actorTable));
-
-        const notifications = stakeholders.map(s => ({
-            role_table: s.role_table, role_id: s.role_id,
-            type: 'status_changed',
-            title: '🔄 تحديث حالة المهمة',
-            message: `تم تغيير حالة مهمة "${task.title}" إلى "${statusLabels[newStatus] || 'تم تحديث حالة المهمة'}"`,
-            task_id: taskId,
-        }));
-
-        await saveAndPushBulk(notifications);
-    } catch (err) {
-        console.error('notifyStatusChanged error:', err);
-    }
-};
-
-// ─── Extension Request ───────────────────────────────────────────────────────
-const notifyExtensionRequest = async (taskId, requesterName) => {
-    try {
-        const task = await findTask(taskId);
-        if (!task) return;
-
-        const managers = await getManagers(task.assignedTo);
-        const notifications = managers.map(m => ({
-            role_table: m.role_table, role_id: m.role_id,
-            type: 'extension_request',
-            title: '📅 طلب تمديد موعد مهمة',
-            message: `طلب ${requesterName} تمديداً لمهمة "${task.title}" - بانتظار موافقتك`,
-            task_id: taskId,
-        }));
-
-        await saveAndPushBulk(notifications);
-    } catch (err) {
-        console.error('notifyExtensionRequest error:', err);
-    }
-};
-
-// ─── Extension Decision ──────────────────────────────────────────────────────
-const notifyExtensionDecision = async (taskId, status, requestUserId) => {
-    try {
-        const task = await findTask(taskId);
-        if (!task) return;
-        const isApproved = status === 'approved';
-
-        await saveAndPush({
-            role_table: 'employees', role_id: requestUserId,
-            type: isApproved ? 'extension_approved' : 'extension_rejected',
-            title: isApproved ? '✅ تمت الموافقة على طلب التمديد' : '❌ تم رفض طلب التمديد',
-            message: isApproved
-                ? `تمت الموافقة على طلب التمديد لمهمة "${task.title}"`
-                : `تم رفض طلب التمديد لمهمة "${task.title}"`,
-            task_id: taskId,
-        });
-    } catch (err) {
-        console.error('notifyExtensionDecision error:', err);
-    }
-};
-
-// ─── Employee Added ──────────────────────────────────────────────────────────
-const notifyEmployeeAdded = async (newEmployeeName, employeeId, creatorId) => {
-    try {
-        const managers = await getManagers(employeeId, creatorId);
-        const notifications = managers.map(m => ({
-            role_table: m.role_table, role_id: m.role_id,
-            type: 'employee_added',
-            title: '👤 موظف جديد تم إضافته',
-            message: `تم إضافة الموظف "${newEmployeeName}" إلى النظام`,
-            task_id: null,
-        }));
-        if (notifications.length > 0) await saveAndPushBulk(notifications);
-    } catch (err) {
-        console.error('notifyEmployeeAdded error:', err);
-    }
-};
-
-module.exports = {
-    saveAndPush,
-    saveAndPushBulk,
-    notifyTaskCreated,
-    notifyTaskDeleted,
-    notifyNoteAdded,
-    notifyStatusChanged,
-    notifyExtensionRequest,
-    notifyExtensionDecision,
-    notifyEmployeeAdded,
-};
+module.exports = { saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };

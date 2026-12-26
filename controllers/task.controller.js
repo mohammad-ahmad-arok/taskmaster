@@ -6,13 +6,7 @@ const { deadline: parseDeadline } = require('../services/businessTime');
 const Task = require('../models/task.model');
 const TaskNote = require('../models/taskNotes.model');
 const { logActivity } = require('../utils/activityLogger');
-const {
-    notifyTaskCreated,
-    notifyTaskDeleted,
-    notifyStatusChanged,
-    notifyExtensionRequest,
-    notifyExtensionDecision
-} = require('../utils/notificationHelper');
+const { taskChanged, notifyStatusChanged } = require('../utils/notificationHelper');
 
 exports.getTasks = async (req, res) => {
     const scope = access.taskScope(req.user);
@@ -81,15 +75,9 @@ exports.updateExtensionRequestStatus = async (req, res) => {
             }
 
             if (status !== 'pending') {
-                try {
-                    db.query('SELECT user_id FROM extension_requests WHERE id = ?', [requestId], async (err2, extResults) => {
-                        if (!err2 && extResults.length > 0) {
-                            await notifyExtensionDecision(taskId, status, extResults[0].user_id);
-                        }
-                    });
-                } catch (notifErr) {
-                    console.error('Notification error (extension decision):', notifErr);
-                }
+                const approved = status === 'approved';
+                taskChanged(req.user, taskId, approved ? 'extension_approved' : 'extension_rejected',
+                    approved ? 'تمت الموافقة على التمديد' : 'رُفض طلب التمديد');
             }
 
             return res.status(200).json({ success: true, data: [] });
@@ -138,7 +126,7 @@ exports.createTack = async (req, res) => {
         const [result] = await connection.query('INSERT INTO task SET ?', row);
         return { id: result.insertId, ...row };
     });
-    notifyTaskCreated(created, actor.role === 'team_manager' ? actor.id : null).catch(() => {});
+    taskChanged(actor, created, 'task_assigned', 'تم إسناد مهمة جديدة', 'الموعد ' + due.toLocaleString('ar-SY', {timeZone:'Asia/Damascus'}));
     res.status(201).json({ data: { message: 'Task created successfully', task: created } });
 };
 
@@ -167,9 +155,7 @@ exports.addExtensionRequest = async (req, res) => {
                     return res.status(500).json({ error: 'Error creating new extension request' });
                 }
 
-                notifyExtensionRequest(task_id, user_name).catch(err =>
-                    console.error('Notification error (extension request):', err)
-                );
+                taskChanged(req.user, task_id, 'extension_request', 'طلب تمديد جديد', user_name);
 
                 TaskNote.getByIdWithExtensions(task_id, (taskErr, taskWithExtensions) => {
                     if (taskErr) {
@@ -205,6 +191,7 @@ exports.reviewTask = async (req, res) => {
 function timer(action, event) {
     return async (req, res) => {
         const data = await tasks.timer(req.user, req.params.id, action);
+        taskChanged(req.user, req.params.id, event, { start:'تشغيل المؤقت', paused:'إيقاف مؤقت', stopped:'إنهاء المؤقت' }[action]);
         logActivity({ roleTable: req.user.roleTable, roleId: req.user.id, actionType: event,
             metadata: { taskId: Number(req.params.id) } });
         res.json({ success: true, data });
@@ -217,14 +204,17 @@ exports.stopTimer = timer('stopped', 'task_timer_stop');
 
 exports.settings = async (req, res) => {
     await tasks.settings(req.user, req.params.id, req.body || {});
+    taskChanged(req.user, req.params.id, 'task_settings', 'تغيّرت إعدادات المهمة');
     res.json({ success: true });
 };
 exports.submitEstimate = async (req, res) => {
     await tasks.estimate(req.user, req.params.id, { minutes: req.body?.minutes, approve: false });
+    taskChanged(req.user, req.params.id, 'estimate_submitted', 'تم إرسال تقدير الوقت');
     res.json({ success: true });
 };
 exports.approveEstimate = async (req, res) => {
     await tasks.estimate(req.user, req.params.id, { minutes: req.body?.minutes, approve: true });
+    taskChanged(req.user, req.params.id, 'estimate_approved', 'تم اعتماد تقدير الوقت');
     res.json({ success: true });
 };
 exports.metrics = async (req, res) => {
@@ -243,6 +233,6 @@ exports.deleteTask = async (req, res) => {
         await connection.execute('DELETE FROM task WHERE id = ?', [row.id]);
         return row;
     });
-    notifyTaskDeleted(task.id, task.title, task.assignedTo, task.assignedToName).catch(() => {});
+    taskChanged(req.user, task, 'task_deleted', 'تم حذف مهمة');
     res.json({ message: 'task deleted successfully' });
 };

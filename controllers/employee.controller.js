@@ -1,8 +1,9 @@
+const { workspaceChanged } = require('../utils/notificationHelper');
 const { employee } = require('../services/access');
 const { changeActive } = require('../services/accounts');
 const Employee = require('../models/employee.model');
 const { createAccount } = require('../utils/createAccount');
-const { notifyEmployeeAdded } = require('../utils/notificationHelper');
+
 
 // get all employees (never includes internal_cost_rate — see financial.controller.js)
 exports.getAllEmployee = (req, res) => {
@@ -121,7 +122,7 @@ exports.addEmployee = async (req, res) => {
             return res.status(500).json({ error: 'Error creating employee' });
         }
 
-        notifyEmployeeAdded(name, created.id, requester.role === 'team_manager' ? requester.id : null).catch(() => {});
+        workspaceChanged(requester, 'team', 'انضم موظف جديد', created.id);
 
         res.status(201).json({
             success: true,
@@ -133,5 +134,6 @@ exports.addEmployee = async (req, res) => {
 // delete employee
 exports.deleteemployee = async (req, res) => {
     await changeActive(req.user, 'employee', req.params.id, false);
+    workspaceChanged(req.user, 'team', 'تم تعطيل حساب موظف', req.params.id);
     res.json({ message: 'Employee deactivated' });
 };

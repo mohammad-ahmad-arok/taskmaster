@@ -1,3 +1,4 @@
+const { workspaceChanged } = require('../utils/notificationHelper');
 const db = require('../config/db');
 const Project = require('../models/project.model');
 const Employee = require('../models/employee.model');
@@ -107,6 +108,7 @@ exports.setEmployeeCostRate = (req, res) => {
     (err, result) => {
       if (err) return res.status(500).json({ error: 'Database error' });
       if (result.affectedRows === 0) return res.status(404).json({ error: 'Employee not found' });
+      workspaceChanged(req.user, 'finance', 'تم تعديل تكلفة الساعة');
       res.json({ success: true, message: 'Cost rate updated' });
     }
   );

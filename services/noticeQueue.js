@@ -28,6 +28,7 @@ async function drain() {
       "UPDATE notification_dispatch SET status = 'attempting', attempted_at = UTC_TIMESTAMP(3) WHERE id = ? AND status = 'queued'", [row.id]
     );
     if (!claimed.affectedRows) continue;
+    if (row.medium === 'push') require('../sockets/updates').signal(row.role_table, row.role_id, 'notifications');
     let status = 'skipped';
     try {
       if (!Object.values(ROLE_TABLES).includes(row.role_table)) throw new Error('Invalid dispatch account');

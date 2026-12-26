@@ -105,6 +105,38 @@ test.each(['ceo', 'manager', 'qa'])('directory returns the correct scope for %s'
   }
 });
 
+test('task updates reach the assignee and authorized roles only, with no message body on the socket', async () => {
+  const keys = ['worker','manager','ceo','qa','otherManager','other'];
+  const events = Object.fromEntries(keys.map(key => [key, []]));
+  const clients = keys.map(key => {
+    const socket = io('http://127.0.0.1:' + server.address().port, {
+      auth: {token: people[key].token}, reconnection:false, forceNew:true
+    });
+    socket.on('workspace:changed', change => events[key].push(change));
+    return socket;
+  });
+  try {
+    await Promise.all(clients.map(client => once(client, 'connect')));
+    const id = await makeTask(people.manager, people.worker, 'Realtime fixture', project);
+    await request('put', '/api/task/' + id + '/estimate', people.worker).send({minutes:23}).expect(200);
+    for (let n = 0; n < 100; n++) {
+      const [rows] = await sql.execute("SELECT role_table,role_id FROM notifications WHERE task_id=? AND type='estimate_submitted'", [id]);
+      if (rows.length === 3 && events.qa.some(e => e.topic === 'notifications')) break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const [rows] = await sql.execute("SELECT role_table,role_id FROM notifications WHERE task_id=? AND type='estimate_submitted'", [id]);
+    expect(rows.map(r => r.role_table + ':' + r.role_id).sort()).toEqual([
+      'ceo:' + people.ceo.id,'qa_reviewers:' + people.qa.id,'team_managers:' + people.manager.id
+    ].sort());
+    for (const key of keys.slice(0,4)) expect(events[key]).toContainEqual({topic:'tasks'});
+    expect(events.otherManager).toEqual([]);
+    expect(events.other).toEqual([]);
+    await request('delete', '/api/task/delete/' + id, people.manager).expect(200);
+  } finally {
+    clients.forEach(socket => socket.disconnect());
+  }
+});
+
 test('login is generic and CORS allows only configured browser origins', async () => {
   const missing = await client.post('/api/auth/login').send({ email: 'absent@test.invalid', password }).expect(401);
   const wrong = await client.post('/api/auth/login').send({ email: people.worker.email, password: 'wrong' }).expect(401);

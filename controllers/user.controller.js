@@ -1,3 +1,4 @@
+const { workspaceChanged } = require('../utils/notificationHelper');
 // Account management across the four separate role tables.
 // Creation hierarchy (enforced below, on top of route-level RBAC):
 //   - ceo          -> may create team_manager, qa, employee
@@ -5,7 +6,7 @@
 const db = require('../config/db');
 const { createAccount } = require('../utils/createAccount');
 const { changeActive } = require('../services/accounts');
-const { notifyEmployeeAdded } = require('../utils/notificationHelper');
+
 
 const CREATION_PERMISSIONS = {
   ceo: ['ceo', 'team_manager', 'qa', 'employee'],
@@ -74,9 +75,7 @@ exports.createUser = async (req, res) => {
       return res.status(500).json({ error: 'Error creating account' });
     }
 
-    if (role === 'employee') {
-      notifyEmployeeAdded(name, created.id, requester.role === 'team_manager' ? requester.id : null).catch(() => {});
-    }
+    workspaceChanged(requester, 'team', 'تم إنشاء حساب جديد', role === 'employee' ? created.id : null);
 
     res.status(201).json({
       success: true,
@@ -89,10 +88,12 @@ exports.createUser = async (req, res) => {
 // no longer unique across a single table.
 exports.deleteUser = async (req, res) => {
   await changeActive(req.user, req.query.role, req.params.id, false);
+  workspaceChanged(req.user, 'team', 'تم تعطيل حساب', req.query.role === 'employee' ? req.params.id : null);
   res.json({ message: 'Account deactivated' });
 };
 
 exports.setActive = async (req, res) => {
   await changeActive(req.user, req.query.role, req.params.id, req.body?.active);
+  workspaceChanged(req.user, 'team', 'تغيّرت حالة حساب', req.query.role === 'employee' ? req.params.id : null);
   res.json({ success: true });
 };

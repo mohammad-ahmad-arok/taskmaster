@@ -11,6 +11,7 @@ function initSockets(httpServer) {
     allowRequest: (req, callback) => callback(null, allowsOrigin(req.headers.origin)),
   });
   presence.attachIO(io);
+  require('./updates').attach(io);
   chat.attachBroadcast(async message => {
     const sockets = await io.in('chat:' + message.channel).fetchSockets();
     await Promise.all(sockets.map(async socket => {

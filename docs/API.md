@@ -130,3 +130,5 @@ The server rejects invalid/inactive identities during handshake and revalidates 
 | `chat:send` | Client → server | `{ channel, body }`; active channel member. Same validation and response data as REST. |
 | `chat:read` | Client → server | `{ channel, messageId }`; active channel member. |
 | `chat:message` | Server → subscribed clients | Persisted message with `id, channel, sender_table, sender_id, body, created_at`. Membership checked at dispatch. |
+
+| `workspace:changed` | Server → authenticated account room | Invalidation only. The `topic` is one of `tasks`, `shift`, `notifications`, `projects`, `team`, `templates` or `finance`. Refetch authorized resources and resync on reconnect. No task or account data is sent. |

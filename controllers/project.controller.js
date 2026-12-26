@@ -1,3 +1,4 @@
+const { workspaceChanged } = require('../utils/notificationHelper');
 const { fail, id } = require('../services/database');
 const { date } = require('../services/businessTime');
 const Project = require('../models/project.model');
@@ -131,6 +132,7 @@ exports.createProjects = async (req, res) => {
         Project.create(newProject, (err, result) => {
             if (err) return res.status(500).json({ error: 'Error creating new Project' });
 
+            workspaceChanged(req.user, 'projects', 'تم إنشاء مشروع جديد');
             res.status(201).json({
                 message: "Project created successfully",
                 data: {
