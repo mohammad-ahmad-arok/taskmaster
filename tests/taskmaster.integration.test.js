@@ -272,7 +272,9 @@ test('chat authorizes REST and socket subscriptions, counts unread and revokes a
     expect((await delivery)[0].id).toBe(sent.body.data.id);
     const unread = await request('get', '/api/chat/' + channel + '/unread', people.worker).expect(200);
     expect(unread.body.data.count).toBe(1);
+    const cursorChange = once(socket, 'workspace:changed');
     await request('put', '/api/chat/' + channel + '/read', people.worker).send({ messageId: sent.body.data.id }).expect(200);
+    expect((await cursorChange)[0]).toEqual({ topic: 'chat' });
     const disconnected = once(socket, 'disconnect');
     await request('delete', '/api/employee/delete/' + people.worker.id, people.manager).expect(200);
     await disconnected;

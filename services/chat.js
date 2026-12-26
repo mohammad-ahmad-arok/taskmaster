@@ -62,6 +62,7 @@ async function read(actor, channel, messageId) {
     'ON DUPLICATE KEY UPDATE message_id = GREATEST(message_id, VALUES(message_id))',
     [channel, actor.roleTable, actor.id, target]
   );
+  require('../sockets/updates').signal(actor.roleTable, actor.id, 'chat');
 }
 
 async function unread(actor, channel) {
