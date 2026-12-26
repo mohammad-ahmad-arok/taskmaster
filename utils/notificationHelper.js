@@ -152,6 +152,11 @@ function warningChanged(actor, action, warningId, employee) {
   })());
 }
 
+function activityChanged(roleTable, roleId) {
+  const employee = roleTable === 'employees' ? roleId : null;
+  return dispatch(publish({roleTable,id:roleId}, 'activity', {roles:['ceo','qa'], employee}));
+}
+
 function workspaceChanged(actor,topic,title,employee) {
   const roles = topic === 'templates' ? ['ceo','team_manager'] :
     ['projects','team'].includes(topic) ? ['ceo','qa'] : ['ceo'];
@@ -165,4 +170,4 @@ async function templateApplied(actor,projectId) {
   })());
 }
 
-module.exports = { warningChanged, standupSubmitted, attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };
+module.exports = { activityChanged, warningChanged, standupSubmitted, attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };

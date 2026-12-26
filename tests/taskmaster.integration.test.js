@@ -105,6 +105,21 @@ test.each(['ceo', 'manager', 'qa'])('directory returns the correct scope for %s'
   }
 });
 
+test('push opt-out removes every registration for one account only', async () => {
+  const registrations = [
+    ['employees',people.worker.id,'https://example.invalid/a'],
+    ['employees',people.worker.id,'https://example.invalid/b'],
+    ['team_managers',people.manager.id,'https://example.invalid/c']
+  ];
+  for (const row of registrations) {
+    await sql.execute('INSERT INTO push_subscriptions (role_table,role_id,endpoint,p256dh,auth) VALUES (?,?,?,?,?)',[...row,'test','test']);
+  }
+  await request('delete','/api/push/unsubscribe',people.worker).expect(200);
+  const [rows] = await sql.execute('SELECT endpoint FROM push_subscriptions ORDER BY endpoint');
+  expect(rows.map(row=>row.endpoint)).toEqual([registrations[2][2]]);
+  await request('delete','/api/push/unsubscribe',people.manager).expect(200);
+});
+
 test('task updates reach the assignee and authorized roles only, with no message body on the socket', async () => {
   const keys = ['worker','manager','ceo','qa','otherManager','other'];
   const events = Object.fromEntries(keys.map(key => [key, []]));
@@ -117,6 +132,17 @@ test('task updates reach the assignee and authorized roles only, with no message
   });
   try {
     await Promise.all(clients.map(client => once(client, 'connect')));
+    clients[0].emit('activity:ping');
+    for (let n=0; n<100 && !events.manager.some(e=>e.topic==='activity'); n++) {
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    for (const key of keys.slice(0,4)) expect(events[key]).toContainEqual({topic:'activity'});
+    const mine = await request('get','/api/activity/employees/'+people.worker.id,people.worker).expect(200);
+    expect(mine.body.data.some(row=>row.action_type==='task_view')).toBe(true);
+    await request('get','/api/activity',people.worker).expect(403);
+    await request('get','/api/activity/employees/'+people.worker.id,people.otherManager).expect(404);
+    await request('get','/api/activity/presence',people.worker).expect(200);
+    await request('delete','/api/push/unsubscribe',people.worker).expect(200);
     const id = await makeTask(people.manager, people.worker, 'Realtime fixture', project);
     await request('put', '/api/task/' + id + '/estimate', people.worker).send({minutes:23}).expect(200);
     for (let n = 0; n < 100; n++) {
@@ -129,8 +155,24 @@ test('task updates reach the assignee and authorized roles only, with no message
       'ceo:' + people.ceo.id,'qa_reviewers:' + people.qa.id,'team_managers:' + people.manager.id
     ].sort());
     for (const key of keys.slice(0,4)) expect(events[key]).toContainEqual({topic:'tasks'});
+    expect(events.worker).toContainEqual({topic:'push-disabled'});
+    expect(events.manager).not.toContainEqual({topic:'push-disabled'});
     expect(events.otherManager).toEqual([]);
     expect(events.other).toEqual([]);
+    const projectCosts = '/api/financial/project/' + project;
+    await request('get',projectCosts,people.ceo).expect(200);
+    for(const who of [people.worker,people.manager,people.qa]){
+      await request('get',projectCosts,who).expect(403);
+    }
+    await request('post','/api/taskNote/addnew',people.worker).send({task_id:id,content:'Scope check'}).expect(201);
+    for(const key of keys){
+      const result=await request('get','/api/taskNote/getall?taskId='+id,people[key]).expect(200);
+      expect(result.body.data).toHaveLength(key.startsWith('other')?0:1);
+    }
+    for(const who of [people.qa,people.worker]){
+      await request('delete','/api/task/delete/'+id,who).expect(403);
+    }
+    await request('delete','/api/task/delete/'+id,people.otherManager).expect(404);
     await request('delete', '/api/task/delete/' + id, people.manager).expect(200);
   } finally {
     clients.forEach(socket => socket.disconnect());
@@ -481,4 +523,46 @@ test('scheduled notices and warning deliveries have Arabic subjects, push text a
   expect(email[2]).not.toContain('Agency ERP Mini');
   expect(transport.sendPushToRecipient).toHaveBeenCalledWith('employees', people.worker.id,
     expect.objectContaining({ title: 'تجاوزت المهمة موعدها النهائي', body: 'انتهى الموعد المحدد للمهمة «Customer <draft>».' }));
+});
+
+test('manager directory, project template, extension and CEO hourly rate work together', async () => {
+  const record={name:'Fixture employee',email:'workflow@test.invalid',password,position:'Designer',department:'Design',joined_date:time.localDay()};
+  const added=await request('post','/api/employee/addnew',people.manager).send(record).expect(201);
+  const id=added.body.data.id;
+  const login=await client.post('/api/auth/login').send({email:record.email,password}).expect(200);
+  const member={id,token:login.body.data.token};
+  await request('get','/api/employee/getone/'+id,people.manager).expect(200);
+  const template=await request('post','/api/template/addnew',people.manager).send({
+    name:'Workflow fixture',steps:[{title:'Design'},{title:'Review',dependsOnSequence:1}]
+  }).expect(201);
+  const templateId=template.body.data.id;
+  await request('get','/api/template/getall',people.manager).expect(200);
+  await request('get','/api/template/getone/'+templateId,people.manager).expect(200);
+  const applied=await request('post','/api/template/apply',people.manager).send({
+    name:'Workflow project',startDate:time.localDay(),endDate:time.nextDay(time.localDay(),7),
+    templateId,assignments:{1:id,2:id}
+  }).expect(201);
+  const pid=applied.body.data.projectId;
+  await request('get','/api/project/getall',people.manager).expect(200);
+  await request('get','/api/project/getone/'+pid,people.manager).expect(200);
+  const [tasks]=await sql.execute('SELECT id FROM task WHERE projectId=? ORDER BY id',[pid]);
+  expect(tasks).toHaveLength(2);
+  const path='/api/task/'+tasks[0].id+'/extension-request';
+  const ext=await request('post',path,member).send({reason:'Design feedback',requested_days:2}).expect(201);
+  await request('put',path+'/'+ext.body.data.extensionRequests[0].id,people.manager).send({status:'approved'}).expect(200);
+  await request('put','/api/financial/employee-rates/'+id,people.ceo).send({costRate:23}).expect(200);
+  await request('get','/api/financial/employee-rates',people.ceo).expect(200);
+  const cost=await request('get','/api/financial/project/'+pid,people.ceo).expect(200);
+  expect(cost.body.data.taskBreakdown.map(t=>t.costRate)).toEqual([23,23]);
+  await request('delete','/api/employee/delete/'+id,people.manager).expect(200);
+});
+
+test('local push registration and opt-out without contacting a push provider',async()=>{
+  await client.get('/api/push/vapid-public-key').expect(200);
+  const keys={p256dh:Buffer.alloc(65,1).toString('base64url'),auth:Buffer.alloc(16,2).toString('base64url')};
+  const endpoint='https://fcm.googleapis.com/fcm/send/local-fixture';
+  await request('post','/api/push/subscribe',people.qa).send({endpoint,keys}).expect(201);
+  await request('delete','/api/push/unsubscribe',people.qa).expect(200);
+  const [remaining]=await sql.execute('SELECT id FROM push_subscriptions WHERE endpoint=?',[endpoint]);
+  expect(remaining).toHaveLength(0);
 });

@@ -23,6 +23,7 @@ exports.unsubscribe = (req, res) => {
 
     PushSubscription.deleteByRecipient(roleTable, id, (err) => {
         if (err) return res.status(500).json({ error: 'تعذّر إلغاء الاشتراك في الإشعارات' });
+        require('../sockets/updates').signal(roleTable, id, 'push-disabled');
         res.json({ success: true });
     });
 };
