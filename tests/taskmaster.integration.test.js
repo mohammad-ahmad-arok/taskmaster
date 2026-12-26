@@ -290,6 +290,15 @@ test('standup is limited to one per Damascus day with team-only listing', async 
   const fields = { doneYesterday: 'Reviewed work', planToday: 'Write tests', blockers: '' };
   await request('post', '/api/standup', people.other).send(fields).expect(201);
   await request('post', '/api/standup', people.other).send(fields).expect(409);
+  const [recipients] = await sql.execute("SELECT role_table, role_id FROM notifications WHERE type = 'standup_submitted' ORDER BY role_table");
+  expect(recipients).toEqual([
+    { role_table: 'ceo', role_id: people.ceo.id },
+    { role_table: 'team_managers', role_id: people.otherManager.id }
+  ]);
+  await request('get', '/api/standup', people.qa).expect(403);
+  await request('post', '/api/standup', people.manager).send(fields).expect(403);
+  const ownTeam = await request('get', '/api/standup', people.otherManager).expect(200);
+  expect(ownTeam.body.data[0].done_yesterday).toBe(fields.doneYesterday);
   const result = await request('get', '/api/standup', people.manager).expect(200);
   expect(result.body.data).toEqual([]);
 });

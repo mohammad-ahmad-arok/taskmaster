@@ -124,6 +124,16 @@ function attendanceChanged(actor, employee, title, correctionId) {
   })());
 }
 
+function standupSubmitted(actor, date, blocked) {
+  return dispatch((async () => {
+    const [[employee]] = await sql.execute('SELECT name FROM employees WHERE id = ?', [actor.id]);
+    await publish(actor, 'standup', {employee:actor.id,roles:['ceo']}, {
+      type:'standup_submitted', title:blocked ? 'تحديث يومي مع عوائق' : 'تحديث يومي جديد',
+      message:employee.name + ' · ' + date
+    });
+  })());
+}
+
 function workspaceChanged(actor,topic,title,employee) {
   const roles = topic === 'templates' ? ['ceo','team_manager'] :
     ['projects','team'].includes(topic) ? ['ceo','qa'] : ['ceo'];
@@ -137,4 +147,4 @@ async function templateApplied(actor,projectId) {
   })());
 }
 
-module.exports = { attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };
+module.exports = { standupSubmitted, attendanceChanged, saveAndPush, saveAndPushBulk, taskChanged, notifyStatusChanged, shiftChanged, workspaceChanged, templateApplied };
