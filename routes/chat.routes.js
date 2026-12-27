@@ -1,0 +1,10 @@
+const router = require('express').Router();
+const auth = require('../middlewares/auth');
+const controller = require('../controllers/chat.controller');
+router.use(auth);
+router.get('/channels', controller.channels);
+router.get('/:channel/messages', controller.history);
+router.post('/:channel/messages', controller.send);
+router.put('/:channel/read', controller.read);
+router.get('/:channel/unread', controller.unread);
+module.exports = router;

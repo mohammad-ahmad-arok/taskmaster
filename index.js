@@ -1,19 +1,14 @@
 const express = require('express');
 const http = require('http');
-const path = require('path');
+const helmet = require('helmet');
 const cors = require('cors');
 const app = express();
 require('dotenv').config();
 
 app.use(express.json());
 
-app.use(cors({
-    origin: '*',
-    credentials: true,
-}));
-
-// Serve uploaded task attachments (Enhanced Internal Communication module)
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use(helmet());
+app.use(cors(require('./config/http').corsOptions));
 
 // auth Route
 const authRoutes = require('./routes/auth.routes');
@@ -67,11 +62,16 @@ app.use('/api/push', pushRoutes);
 // "network error" with zero diagnostic value. This middleware guarantees
 // every error — including ones thrown deep in route handlers — comes back
 // as JSON with a real, useful message.
+app.use('/api/attendance', require('./routes/attendance.routes'));
+app.use('/api/chat', require('./routes/chat.routes'));
+app.use('/api/standup', require('./routes/standup.routes'));
+app.use('/api/warnings', require('./routes/warning.routes'));
+
 const multer = require('multer');
 app.use((err, req, res, next) => {
     if (err instanceof multer.MulterError) {
         if (err.code === 'LIMIT_FILE_SIZE') {
-            return res.status(413).json({ error: 'File is too large (max 15MB).' });
+            return res.status(413).json({ error: 'File is too large (max 500MB).' });
         }
         return res.status(400).json({ error: `Upload error: ${err.message}` });
     }
@@ -81,22 +81,29 @@ app.use((err, req, res, next) => {
     if (err instanceof SyntaxError && 'body' in err) {
         return res.status(400).json({ error: 'Malformed JSON in request body.' });
     }
+    if (err?.expose) return res.status(err.status).json({ error: err.message });
     if (err) {
-        console.error('Unhandled error:', err);
+        console.error('Unhandled error:', err.code || err.name);
         return res.status(500).json({ error: 'Unexpected server error.' });
     }
     next();
 });
 
-// Start notification scheduler
-require('./utils/notificationScheduler');
+async function start() {
+    await require('./sockets/presenceStore').reset();
+    const httpServer = http.createServer(app);
+    require('./sockets')(httpServer);
+    require('./utils/notificationScheduler').start();
+    httpServer.listen(process.env.PORT || 3000);
+    return httpServer;
+}
 
-// start server (wrapped in a plain http server so Socket.io can attach)
-const PORT = process.env.PORT || 3000;
-const httpServer = http.createServer(app);
+if (require.main === module) {
+    start().catch(error => {
+        console.error('Server startup failed:', error.code || error.name);
+        process.exitCode = 1;
+        require('./config/db').end();
+    });
+}
 
-// Real-Time Presence & Activity Tracking (Socket.io)
-const initSockets = require('./sockets');
-initSockets(httpServer);
-
-httpServer.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+module.exports = { app, start };

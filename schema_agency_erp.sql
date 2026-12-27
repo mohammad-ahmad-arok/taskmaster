@@ -258,12 +258,4 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
--- =====================================================================
--- Seed a starter CEO account so the system is reachable after migration.
--- Password below is bcrypt hash for: "ChangeMe123!" — CHANGE IMMEDIATELY.
--- =====================================================================
-INSERT IGNORE INTO ceo (name, email, password) VALUES
-('System Owner', 'ceo@agency.local', '$2a$10$Vh0v6qFqYb0m2z6Kk0z8XeQ9y1qk3rWzqzTz0m8f9m4a8m1c5q3zK');
-
-INSERT IGNORE INTO auth_index (email, role, role_table, role_id)
-SELECT email, 'ceo', 'ceo', id FROM ceo WHERE email = 'ceo@agency.local';
+-- Seed the CEO with npm run seed:ceo after applying migrations.

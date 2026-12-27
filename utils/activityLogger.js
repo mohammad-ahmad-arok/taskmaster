@@ -7,7 +7,13 @@ function logActivity({ roleTable, roleId, actorName, actionType, metadata = null
   db.query(
     'INSERT INTO activity_log (role_table, role_id, actor_name, action_type, metadata) VALUES (?, ?, ?, ?, ?)',
     [roleTable, roleId, actorName || null, actionType, metadata ? JSON.stringify(metadata) : null],
-    (err) => { if (err) console.error('activity_log insert failed:', err.message); }
+    err => {
+      if (err) return console.error('activity_log insert failed:', err.message);
+      // Presence transitions already have their own socket event.
+      if (actionType !== 'online' && actionType !== 'offline') {
+        require('./notificationHelper').activityChanged(roleTable, roleId);
+      }
+    }
   );
 }
 

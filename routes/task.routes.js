@@ -20,4 +20,9 @@ router.put('/:taskId/extension-request/:requestId', verifyToken, requireRole('ce
 router.post('/:id/extension-request', verifyToken, requireRole('employee'), taskController.addExtensionRequest);
 router.delete('/delete/:id', verifyToken, requireRole('ceo', 'team_manager'), taskController.deleteTask);
 
+router.put('/:id/settings', verifyToken, requireRole('ceo', 'team_manager'), taskController.settings);
+router.put('/:id/estimate', verifyToken, requireRole('employee'), taskController.submitEstimate);
+router.put('/:id/estimate/approval', verifyToken, requireRole('ceo', 'team_manager'), taskController.approveEstimate);
+router.get('/:id/metrics', verifyToken, taskController.metrics);
+
 module.exports = router;

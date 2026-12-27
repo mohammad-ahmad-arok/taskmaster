@@ -8,4 +8,6 @@ router.get('/getall', verifyToken, requireRole('ceo', 'team_manager', 'qa'), use
 router.post('/addnew', verifyToken, requireRole('ceo', 'team_manager'), userController.createUser);
 router.delete('/delete/:id', verifyToken, requireRole('ceo', 'team_manager'), userController.deleteUser);
 
+router.put('/:id/active', verifyToken, requireRole('ceo', 'team_manager'), userController.setActive);
+
 module.exports = router;
